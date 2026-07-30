@@ -21,7 +21,7 @@ use crate::{detail_log, error_log, verbose_log, warn_log};
 use image::imageops::overlay;
 use image::{open, DynamicImage, Rgba, RgbaImage};
 use indexmap::IndexMap;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
@@ -58,6 +58,9 @@ pub struct PagedDevice {
     button_backgrounds: RefCell<Vec<String>>,
     button_canvases: RefCell<Vec<Option<RgbaImage>>>,
     button_pressed: RefCell<Vec<bool>>,
+    /// Tracks whether the device was openable on the previous cycle, so we can
+    /// detect the disconnected→connected transition and force a full redraw.
+    was_connected: Cell<bool>,
     active_events: Arc<AtomicBool>,
     last_active_page: RefCell<Option<String>>,
     last_auto_target_page: RefCell<Option<String>>,
@@ -81,16 +84,18 @@ impl PagedDevice {
         services_active: Arc<AtomicBool>,
         context_vars: ContextVars,
         device: Box<dyn KeydeckDevice>,
+        serial: String,
         tx: &Sender<DeviceEvent>,
         time_manager: Arc<TimeManager>,
         initial_page: Option<String>,
         brightness: u8,
         background_image: Option<String>,
     ) -> Self {
-        let serial = device.serial_number().unwrap_or_else(|e| {
-            error_log!("Failed to get device serial number: {}", e);
-            "Unknown".to_string()
-        });
+        // Identity is the enumeration serial — the key used for the devices map,
+        // per-serial page config, and timer routing. Deriving it from the open
+        // handle (device.serial_number()) was fragile: a device that starts
+        // disconnected (boot-race, missing uaccess) would get "Unknown" and keep
+        // it after reconnect, breaking timer/wait routing which keys on this.
         let button_count = { device.button_count() as usize };
         let active_events = Arc::new(AtomicBool::new(true));
         // Input reading strategy is platform-specific (see `listener_button`).
@@ -100,23 +105,33 @@ impl PagedDevice {
         button_listener(device.get_reader(), &serial, tx, &active_events);
         #[cfg(not(target_os = "windows"))]
         button_listener(&serial, tx, &active_events);
-        device
-            .reset()
-            .unwrap_or_else(|e| error_log!("Error while resetting device: {}", e));
-        device
-            .clear_all_button_images()
-            .unwrap_or_else(|e| error_log!("Error while clearing button images: {}", e));
 
-        // Set runtime background image (BGPIC) if configured
-        if let Some(ref bg_path) = background_image {
-            match image::open(bg_path) {
-                Ok(img) => {
-                    device.set_background_image(img).unwrap_or_else(|e| {
-                        error_log!("Failed to set background image '{}': {}", bg_path, e);
-                    });
-                }
-                Err(e) => {
-                    error_log!("Failed to load background image '{}': {}", bg_path, e);
+        // Initial device setup only runs when the device is actually openable.
+        // On a boot-race / missing-permission start the first open here logs a
+        // single ERROR + hint and arms the backoff; the reset/clear/background
+        // calls below would otherwise each emit their own "waiting for backoff"
+        // error. The disconnected start is recorded in `was_connected` so the
+        // first successful tick redraws everything.
+        let initially_connected = device.ensure_connected();
+        if initially_connected {
+            device
+                .reset()
+                .unwrap_or_else(|e| error_log!("Error while resetting device: {}", e));
+            device
+                .clear_all_button_images()
+                .unwrap_or_else(|e| error_log!("Error while clearing button images: {}", e));
+
+            // Set runtime background image (BGPIC) if configured
+            if let Some(ref bg_path) = background_image {
+                match image::open(bg_path) {
+                    Ok(img) => {
+                        device.set_background_image(img).unwrap_or_else(|e| {
+                            error_log!("Failed to set background image '{}': {}", bg_path, e);
+                        });
+                    }
+                    Err(e) => {
+                        error_log!("Failed to load background image '{}': {}", bg_path, e);
+                    }
                 }
             }
         }
@@ -172,6 +187,7 @@ impl PagedDevice {
             button_backgrounds: RefCell::new(vec![String::new(); button_count]),
             button_canvases: RefCell::new(vec![None; button_count]),
             button_pressed: RefCell::new(vec![false; button_count]),
+            was_connected: Cell::new(initially_connected),
             active_events,
             last_active_page: RefCell::new(None),
             last_auto_target_page: RefCell::new(None),
@@ -272,6 +288,27 @@ impl PagedDevice {
     pub fn handle_tick(&self) {
         // Skip tick if no valid page is set
         if !self.has_valid_page() {
+            return;
+        }
+
+        // Connection gate: while the device is unopenable (waiting out a
+        // reconnect backoff), do no work — no render, no icon loads from disk,
+        // no flush. On the disconnected→connected transition, force a full
+        // redraw: after a permission fix / replug the device's screen state is
+        // unknown, and the per-button cache would otherwise suppress redraws.
+        let connected = self.device.ensure_connected();
+        if connected != self.was_connected.get() {
+            self.was_connected.set(connected);
+            if connected {
+                verbose_log!(
+                    "Device '{}' reconnected; redrawing current page",
+                    self.serial
+                );
+                self.invalidate_all_buttons();
+                self.refresh_page();
+            }
+        }
+        if !connected {
             return;
         }
 
@@ -1104,6 +1141,13 @@ impl PagedDevice {
         button_index: u8,
         invalid_indices: &mut Vec<u8>,
     ) {
+        // Do not render or load icons from disk while the device is unopenable.
+        // The tick loop is already gated in handle_tick; this also covers
+        // button/focus-driven renders that arrive during a disconnect.
+        if !self.device.ensure_connected() {
+            return;
+        }
+
         // Get the button size from the device, reduced by press effect canvas requirements
         let (device_w, device_h) = {
             let (w, h) = self.device.button_image_size();
@@ -1497,7 +1541,23 @@ impl PagedDevice {
         button_backgrounds[button_index as usize - 1] = String::new();
     }
 
+    /// Invalidate the per-button device-state cache so the next render redraws
+    /// every button. Used after a reconnect, where the device's on-screen
+    /// contents are unknown. Does not clear decoded image data.
+    fn invalidate_all_buttons(&self) {
+        let button_count = self.device.button_count() as usize;
+        *self.button_images.borrow_mut() = vec![String::new(); button_count];
+        *self.button_backgrounds.borrow_mut() = vec![String::new(); button_count];
+    }
+
     fn refresh_page(&self) {
+        // Skip all device I/O (clears, renders, flush) while disconnected — the
+        // reconnect transition in handle_tick redraws the page once the device
+        // is openable again.
+        if !self.device.ensure_connected() {
+            return;
+        }
+
         // If no valid page is set, clear all buttons and return
         if !self.has_valid_page() {
             let button_count = self.device.button_count();

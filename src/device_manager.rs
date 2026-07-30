@@ -126,6 +126,13 @@ impl KeydeckDevice for Device {
         }
     }
 
+    fn ensure_connected(&self) -> bool {
+        match self {
+            Device::Elgato(d) => d.ensure_connected(),
+            Device::Mirajazz(d) => d.ensure_connected(),
+        }
+    }
+
     fn reset(&self) -> Result<(), DeviceError> {
         match self {
             Device::Elgato(d) => d.reset().map_err(DeviceError::from),

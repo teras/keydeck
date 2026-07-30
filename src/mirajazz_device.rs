@@ -3,7 +3,7 @@
 
 use crate::device_trait::{DeviceError, DeviceReader, DeviceStateUpdate, KeydeckDevice};
 #[allow(unused_imports)]
-use crate::{error_log, verbose_log};
+use crate::{error_log, info_log, verbose_log};
 use hidapi::HidApi;
 use image::DynamicImage;
 use mirajazz_json::{
@@ -13,7 +13,7 @@ use mirajazz_json::{
 };
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Global registry instance (loaded once at startup)
 static REGISTRY: OnceLock<Option<DeviceRegistry>> = OnceLock::new();
@@ -46,6 +46,55 @@ pub fn get_registry() -> Option<&'static DeviceRegistry> {
     REGISTRY.get().and_then(|r| r.as_ref())
 }
 
+/// Initial delay before the first reconnect retry after a failed open.
+const BACKOFF_MIN: Duration = Duration::from_millis(250);
+/// Upper bound on the delay between reconnect retries.
+const BACKOFF_MAX: Duration = Duration::from_secs(20);
+
+/// Reconnect backoff for a device that cannot currently be opened (e.g. missing
+/// udev/uaccess permissions after a boot race, or a busy handle). Without it,
+/// `get_device()` would retry the HID open on every tick, spinning the render
+/// pipeline and flooding the log. The backoff never gives up permanently — it
+/// keeps retrying at `BACKOFF_MAX`, so the daemon self-heals once permissions
+/// are fixed (login ACL, `udevadm trigger`, replug) with no restart needed.
+#[derive(Default)]
+struct ConnectBackoff {
+    /// Earliest instant at which the next open attempt is allowed.
+    retry_after: Option<Instant>,
+    /// Current delay; doubles per consecutive failure up to `BACKOFF_MAX`.
+    delay: Option<Duration>,
+    /// Consecutive failures since the last success (drives state-change logging).
+    failures: u32,
+}
+
+impl ConnectBackoff {
+    /// Whether an open attempt is permitted right now.
+    fn may_attempt(&self, now: Instant) -> bool {
+        match self.retry_after {
+            Some(t) => now >= t,
+            None => true,
+        }
+    }
+
+    /// Record a failed attempt and arm the next retry window.
+    fn record_failure(&mut self, now: Instant) {
+        let next = match self.delay {
+            Some(d) => (d * 2).min(BACKOFF_MAX),
+            None => BACKOFF_MIN,
+        };
+        self.delay = Some(next);
+        self.retry_after = Some(now + next);
+        self.failures += 1;
+    }
+
+    /// Clear all backoff state after a successful open.
+    fn reset(&mut self) {
+        self.retry_after = None;
+        self.delay = None;
+        self.failures = 0;
+    }
+}
+
 /// Wrapper for Mirajazz devices to implement KeydeckDevice trait
 pub struct MirajazzDevice {
     hid_api: Arc<HidApi>,
@@ -56,6 +105,7 @@ pub struct MirajazzDevice {
     device_def: &'static DeviceDefinition,
     device: RefCell<Option<Arc<Device>>>,
     reader: RefCell<Option<Arc<DeviceStateReader>>>,
+    backoff: RefCell<ConnectBackoff>,
     enabled: bool,
 }
 
@@ -108,6 +158,7 @@ impl MirajazzDevice {
             device_def,
             device: RefCell::new(None),
             reader: RefCell::new(None),
+            backoff: RefCell::new(ConnectBackoff::default()),
             enabled: true,
         })
     }
@@ -132,7 +183,19 @@ impl MirajazzDevice {
             return Ok(device);
         }
 
-        let mut device = Device::connect_with_report_id(
+        // Honor reconnect backoff: while waiting out a failed open, skip the HID
+        // call entirely. Otherwise a device that stays unopenable (missing
+        // uaccess, busy, etc.) would be retried every tick, spinning the render
+        // pipeline (icon reloads from disk) and flooding the log.
+        let now = Instant::now();
+        if !self.backoff.borrow().may_attempt(now) {
+            return Err(DeviceError::ConnectionFailed(format!(
+                "device '{}' waiting for reconnect backoff",
+                self.serial
+            )));
+        }
+
+        let mut device = match Device::connect_with_report_id(
             &self.hid_api,
             self.vid,
             self.pid,
@@ -142,22 +205,56 @@ impl MirajazzDevice {
             self.device_def.layout.key_count(),
             self.device_def.layout.encoder_count,
             self.device_def.protocol.report_id.unwrap_or(0x00),
-        )
-        .map_err(|e| {
-            error_log!(
-                "Failed to connect to Mirajazz device '{}': {}",
-                self.serial,
-                e
-            );
-            error_log!("This may be due to:");
-            error_log!("  - Device was unplugged");
-            error_log!("  - Insufficient USB permissions (check udev rules / uaccess)");
-            error_log!("  - Device busy/in use by another process");
-            DeviceError::ConnectionFailed(format!(
-                "could not open Mirajazz device '{}': {}",
-                self.serial, e
-            ))
-        })?;
+        ) {
+            Ok(device) => device,
+            Err(e) => {
+                let mut backoff = self.backoff.borrow_mut();
+                let first_failure = backoff.failures == 0;
+                backoff.record_failure(now);
+                // Log only the transition into failure at ERROR (with an
+                // actionable hint); further retries stay verbose so we don't
+                // emit thousands of identical lines while backing off.
+                if first_failure {
+                    let msg = e.to_string();
+                    error_log!("Failed to connect to Mirajazz device '{}': {}", self.serial, msg);
+                    if msg.contains("Permission denied") {
+                        error_log!(
+                            "  Permission denied on the HID node — check udev/uaccess rules; \
+                             try: sudo udevadm trigger --settle (device {:04X}:{:04X})",
+                            self.vid,
+                            self.pid
+                        );
+                    } else {
+                        error_log!("  - Device unplugged, busy, or insufficient USB permissions");
+                    }
+                    error_log!("Will keep retrying with backoff (up to {:?})", BACKOFF_MAX);
+                } else {
+                    verbose_log!(
+                        "Reconnect attempt {} for '{}' failed: {}",
+                        backoff.failures,
+                        self.serial,
+                        e
+                    );
+                }
+                return Err(DeviceError::ConnectionFailed(format!(
+                    "could not open Mirajazz device '{}': {}",
+                    self.serial, e
+                )));
+            }
+        };
+
+        // Opened successfully: report recovery once and clear the backoff.
+        {
+            let mut backoff = self.backoff.borrow_mut();
+            if backoff.failures > 0 {
+                info_log!(
+                    "Reconnected to Mirajazz device '{}' after {} failed attempt(s)",
+                    self.serial,
+                    backoff.failures
+                );
+            }
+            backoff.reset();
+        }
 
         // Apply encoder toggle quirk
         if self.device_def.quirks.force_encoder_toggle {
@@ -351,6 +448,13 @@ impl KeydeckDevice for MirajazzDevice {
         };
         verbose_log!("Sending keep-alive to device '{}'", self.serial);
         let _ = device.keep_alive(); // Ignore errors for keep_alive
+    }
+
+    /// Try to (re)open the device, honoring the reconnect backoff. Returns true
+    /// when the device is ready for I/O this cycle. Callers use this to skip the
+    /// whole render/flush pipeline while the device is unopenable.
+    fn ensure_connected(&self) -> bool {
+        self.get_device().is_ok()
     }
 
     fn get_reader(&self) -> Arc<dyn DeviceReader> {

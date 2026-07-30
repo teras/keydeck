@@ -148,6 +148,15 @@ pub trait KeydeckDevice: Send + Sync {
         true // Most devices support this
     }
 
+    /// Ensure the device connection is live, honoring any reconnect backoff.
+    /// Returns true when the device is ready for I/O this cycle, false when the
+    /// caller should skip all work (never yet opened, or waiting out a backoff
+    /// window after a failed open). Default: always ready — for devices without
+    /// lazy reconnect (e.g. Elgato, which opens eagerly).
+    fn ensure_connected(&self) -> bool {
+        true
+    }
+
     // === Optional Device Lifecycle (default no-op) ===
 
     /// Shutdown device (no-op for most devices)

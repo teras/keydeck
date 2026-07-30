@@ -89,6 +89,7 @@ fn initialize_device(
             services_active.clone(),
             context_vars.clone(),
             Box::new(device),
+            sn.to_string(),
             tx,
             time_manager.clone(),
             initial_page,
