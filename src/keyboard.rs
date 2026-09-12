@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use std::{thread, time::Duration};
 use strum::{Display, EnumString};
 use x11rb::protocol::xproto::{GetKeyboardMappingReply, Keycode, Keysym};
+use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{
     connection::Connection,
     protocol::{xproto::ConnectionExt, xtest},
@@ -18,6 +19,9 @@ use x11rb::{
 
 const KEY_PRESS: u8 = 2;
 const KEY_RELEASE: u8 = 3;
+
+/// An empty keysym slot in a keyboard mapping row.
+const NO_SYMBOL: Keysym = 0;
 
 /// Delay in milliseconds between key press/release events.
 /// This ensures the X server has time to process each key event properly.
@@ -204,6 +208,19 @@ fn keysym_for_char(ch: char) -> Result<(Keysym, bool), String> {
     }
 }
 
+/// Maps any character to its X11 keysym: Latin-1 code points map directly,
+/// everything else uses the `0x01000000 | codepoint` Unicode keysym form. This
+/// is layout-agnostic — the keysym identifies the character itself, not a key
+/// position, so it can be typed regardless of the active keyboard layout.
+pub(crate) fn char_to_keysym(ch: char) -> Keysym {
+    let cp = ch as u32;
+    if cp < 0x100 {
+        cp
+    } else {
+        0x0100_0000 | cp
+    }
+}
+
 fn keysym_to_keycode(
     keysym: Keysym,
     keysym_mapping: &GetKeyboardMappingReply,
@@ -300,13 +317,48 @@ fn send_key_combination_x11(combination: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn keysym_for_control_char(ch: char) -> Option<Keysym> {
+pub(crate) fn keysym_for_control_char(ch: char) -> Option<Keysym> {
     match ch {
         '\n' | '\r' => Some(0xff0d),
         '\t' => Some(0xff09),
         '\x1b' => Some(0xff1b),
         _ => None,
     }
+}
+
+/// Finds a keycode with no keysyms bound to any level (all `NoSymbol`), which we
+/// can safely borrow and rebind temporarily.
+fn find_free_keycode(mapping: &GetKeyboardMappingReply, min_keycode: Keycode) -> Option<Keycode> {
+    let per = mapping.keysyms_per_keycode as usize;
+    mapping
+        .keysyms
+        .chunks(per)
+        .enumerate()
+        .find(|(_, chunk)| chunk.iter().all(|&k| k == NO_SYMBOL))
+        .map(|(i, _)| min_keycode + i as u8)
+}
+
+/// Binds `keysym` to every level of `keycode`. Filling all levels with the same
+/// keysym means neither Shift nor CapsLock can select a different character, so
+/// the key always produces exactly `keysym`. Pass `NO_SYMBOL` to release it.
+fn rebind_keycode(
+    conn: &RustConnection,
+    keycode: Keycode,
+    keysyms_per_keycode: u8,
+    keysym: Keysym,
+) -> Result<(), String> {
+    let syms = vec![keysym; keysyms_per_keycode as usize];
+    conn.change_keyboard_mapping(1, keycode, keysyms_per_keycode, &syms)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn tap_keycode(conn: &RustConnection, keycode: Keycode) -> Result<(), String> {
+    send_key_event(&keycode, conn, KEY_PRESS)?;
+    thread::sleep(Duration::from_millis(KEY_EVENT_DELAY_MS));
+    send_key_event(&keycode, conn, KEY_RELEASE)?;
+    thread::sleep(Duration::from_millis(KEY_EVENT_DELAY_MS));
+    Ok(())
 }
 
 fn send_string_x11(text: &str) -> Result<(), String> {
@@ -328,39 +380,36 @@ fn send_string_x11(text: &str) -> Result<(), String> {
         .get_keyboard_mapping(min_keycode, max_keycode - min_keycode + 1)
         .map_err(|e| e.to_string())?;
     let keysym_mapping = keyboard_mapping.reply().map_err(|e| e.to_string())?;
+    let keysyms_per_keycode = keysym_mapping.keysyms_per_keycode;
 
-    let shift_keysym = Keys::LShift as u32;
-    let shift_keycode = keysym_to_keycode(shift_keysym, &keysym_mapping, min_keycode)?;
+    // Borrow an unused keycode and rebind it on the fly to whatever keysym we
+    // need. Typing via this scratch keycode is independent of the active layout
+    // and works for arbitrary Unicode, not just US-ASCII.
+    let scratch_keycode = find_free_keycode(&keysym_mapping, min_keycode)
+        .ok_or("No free keycode available for layout-independent typing")?;
 
     let processed_chars = process_escape_sequences(text);
 
-    for ch in processed_chars {
-        if let Some(control_keysym) = keysym_for_control_char(ch) {
-            let keycode = keysym_to_keycode(control_keysym, &keysym_mapping, min_keycode)?;
-            send_key_event(&keycode, &conn, KEY_PRESS)?;
-            thread::sleep(Duration::from_millis(KEY_EVENT_DELAY_MS));
-            send_key_event(&keycode, &conn, KEY_RELEASE)?;
-            thread::sleep(Duration::from_millis(KEY_EVENT_DELAY_MS));
-        } else {
-            let (keysym, needs_shift) = keysym_for_char(ch)?;
-            let keycode = keysym_to_keycode(keysym, &keysym_mapping, min_keycode)?;
-
-            if needs_shift {
-                send_key_event(&shift_keycode, &conn, KEY_PRESS)?;
-                thread::sleep(Duration::from_millis(KEY_EVENT_DELAY_MS));
-            }
-
-            send_key_event(&keycode, &conn, KEY_PRESS)?;
-            thread::sleep(Duration::from_millis(KEY_EVENT_DELAY_MS));
-            send_key_event(&keycode, &conn, KEY_RELEASE)?;
-            thread::sleep(Duration::from_millis(KEY_EVENT_DELAY_MS));
-
-            if needs_shift {
-                send_key_event(&shift_keycode, &conn, KEY_RELEASE)?;
-                thread::sleep(Duration::from_millis(KEY_EVENT_DELAY_MS));
+    let result = (|| {
+        for ch in processed_chars {
+            if let Some(control_keysym) = keysym_for_control_char(ch) {
+                // Enter/Tab/Esc are physical keys whose keycode is stable across
+                // layouts, so we tap them directly instead of remapping.
+                let keycode = keysym_to_keycode(control_keysym, &keysym_mapping, min_keycode)?;
+                tap_keycode(&conn, keycode)?;
+            } else {
+                rebind_keycode(&conn, scratch_keycode, keysyms_per_keycode, char_to_keysym(ch))?;
+                // Ensure the server has applied the remap before we press.
+                conn.sync().map_err(|e| e.to_string())?;
+                tap_keycode(&conn, scratch_keycode)?;
             }
         }
-    }
+        Ok::<(), String>(())
+    })();
 
-    Ok(())
+    // Always release the borrowed keycode, even if typing failed partway.
+    let _ = rebind_keycode(&conn, scratch_keycode, keysyms_per_keycode, NO_SYMBOL);
+    let _ = conn.sync();
+
+    result
 }

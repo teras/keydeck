@@ -2,14 +2,15 @@
 // Copyright (C) 2025 Panayotis Katsaloulis
 
 use ashpd::desktop::remote_desktop::{
-    DeviceType, KeyState, NotifyKeyboardKeycodeOptions, RemoteDesktop, SelectDevicesOptions,
-    StartOptions,
+    DeviceType, KeyState, NotifyKeyboardKeycodeOptions, NotifyKeyboardKeysymOptions, RemoteDesktop,
+    SelectDevicesOptions, StartOptions,
 };
 use std::str::FromStr;
 use std::sync::Mutex;
 use strum::EnumString;
 use tokio::runtime::Runtime;
 
+use crate::keyboard::{char_to_keysym, keysym_for_control_char};
 use crate::platform::process_escape_sequences;
 
 /// Wayland keyboard session using xdg-desktop-portal RemoteDesktop.
@@ -100,6 +101,29 @@ impl WaylandKeyboardSession {
         })
     }
 
+    fn send_keysym(&self, keysym: i32, pressed: bool) -> Result<(), String> {
+        let guard = self.proxy.lock().map_err(|e| format!("Lock error: {}", e))?;
+        let inner = guard.as_ref().ok_or("No active session")?;
+        let state = if pressed {
+            KeyState::Pressed
+        } else {
+            KeyState::Released
+        };
+
+        self.runtime.block_on(async {
+            inner
+                .proxy
+                .notify_keyboard_keysym(
+                    &inner.session,
+                    keysym,
+                    state,
+                    NotifyKeyboardKeysymOptions::default(),
+                )
+                .await
+                .map_err(|e| format!("Failed to send keysym: {}", e))
+        })
+    }
+
     pub fn send_key_combination(&self, combination: &str) -> Result<(), String> {
         let parts: Vec<&str> = combination.split('+').collect();
         let mut keycodes: Vec<i32> = Vec::new();
@@ -130,39 +154,31 @@ impl WaylandKeyboardSession {
         Ok(())
     }
 
+    /// Sends text as keysyms rather than physical keycodes, so the characters
+    /// are typed independently of the active keyboard layout (typing Latin text
+    /// while a Greek layout is active, arbitrary Unicode, etc.).
+    ///
+    /// KWin resolves each keysym to the right keys via an internal scratch-keycode
+    /// remap, so this is fully layout-independent there. On GNOME/Mutter the
+    /// portal only searches the *active* layout group and silently drops keysyms
+    /// that aren't in it, so cross-layout typing is not possible on GNOME Wayland
+    /// — a compositor limitation, not one we can work around through the portal.
+    ///
+    /// Note: on KWin < 6.8, the scratch-remap path leaves the active layout reset
+    /// to the first entry of the user's list after typing a character outside the
+    /// active layout (e.g. Latin text while a Greek layout is active). This is a
+    /// KWin bug fixed upstream in Plasma 6.8; we intentionally don't work around
+    /// it, since restoring the layout via D-Bus would flash the layout OSD.
     pub fn send_string(&self, text: &str) -> Result<(), String> {
         let processed_chars = process_escape_sequences(text);
-        let shift_keycode = EvdevKeys::LShift as i32;
 
         for ch in processed_chars {
-            if let Some(keycode) = evdev_for_control_char(ch) {
-                self.send_keycode(keycode, true)?;
-                self.send_keycode(keycode, false)?;
-            } else {
-                let (keycode, needs_shift) = evdev_for_char(ch)?;
-
-                if needs_shift {
-                    self.send_keycode(shift_keycode, true)?;
-                }
-                self.send_keycode(keycode, true)?;
-                self.send_keycode(keycode, false)?;
-                if needs_shift {
-                    self.send_keycode(shift_keycode, false)?;
-                }
-            }
+            let keysym = keysym_for_control_char(ch).unwrap_or_else(|| char_to_keysym(ch)) as i32;
+            self.send_keysym(keysym, true)?;
+            self.send_keysym(keysym, false)?;
         }
 
         Ok(())
-    }
-}
-
-/// Maps control characters to evdev keycodes
-fn evdev_for_control_char(ch: char) -> Option<i32> {
-    match ch {
-        '\n' | '\r' => Some(EvdevKeys::Enter as i32),
-        '\t' => Some(EvdevKeys::Tab as i32),
-        '\x1b' => Some(EvdevKeys::Esc as i32),
-        _ => None,
     }
 }
 
