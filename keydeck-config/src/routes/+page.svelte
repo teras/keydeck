@@ -422,7 +422,7 @@
     // Backend uses #[serde(flatten)] on page_groups, which means when serializing to JSON,
     // page groups are at the root level. We need to extract them into a separate property
     // for easier frontend access while keeping the flattened structure for saving.
-    const knownConfigFields = ['templates', 'buttons', 'colors', 'services', 'macros', 'tick_time', 'brightness', 'background_image', 'protected_icons'];
+    const knownConfigFields = ['templates', 'buttons', 'colors', 'services', 'macros', 'tick_time', 'brightness', 'background_image', 'protected_icons', 'konsole_context', 'konsole_apps'];
     const pageGroups: any = {};
 
     for (const key in loadedConfig) {
