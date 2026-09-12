@@ -500,55 +500,77 @@
     return searchActionsRecursive(buttonConfig.actions);
   }
 
-  // Collect window/class/title match patterns from a page's `when` conditions.
-  // A `when` is a single group (mapping) or a list of groups; the built-in keys
-  // window/class/title carry the window patterns (a value may be a list = OR).
-  function whenWindowPatterns(when: any): string[] {
+  // Break a page's `when` into its groups. `when` is DNF: a single group
+  // (mapping) or a list of groups (OR); at runtime a page matches if ANY group
+  // matches, and a group matches if ALL its keys match. For each group we collect
+  // its window/class/title patterns (a value may itself be a list = OR) and count
+  // its non-window conditions (terminal_app, mode, context vars…). Those
+  // extra keys can't be evaluated from the editor, so a group needing them is a
+  // worse focus target than one that matches on the window alone — mirroring the
+  // runtime, which tries the more specific pages first and falls through to the
+  // general one (a bare `kitty` window ends up on "Terminal", not "TerminalEditor").
+  function whenGroups(when: any): { windowNames: string[]; extraConditions: number }[] {
     if (!when) return [];
     const groups = Array.isArray(when) ? when : [when];
-    const patterns: string[] = [];
+    const windowKeys = ['window', 'class', 'title'];
+    const result: { windowNames: string[]; extraConditions: number }[] = [];
     for (const group of groups) {
       if (!group || typeof group !== 'object') continue;
-      for (const key of ['window', 'class', 'title']) {
-        const value = group[key];
-        if (value === undefined) continue;
-        if (Array.isArray(value)) patterns.push(...value.map(String));
-        else patterns.push(String(value));
+      const windowNames: string[] = [];
+      let extraConditions = 0;
+      for (const [key, value] of Object.entries(group)) {
+        if (windowKeys.includes(key)) {
+          if (value === undefined) continue;
+          if (Array.isArray(value)) windowNames.push(...value.map(String));
+          else windowNames.push(String(value));
+        } else {
+          extraConditions++;
+        }
       }
+      result.push({ windowNames, extraConditions });
     }
-    return patterns;
+    return result;
   }
 
-  // Get all pages with their window match patterns from the configuration
-  function getPagesWithWindowNames(): { pageName: string; windowNames: string[] }[] {
-    const pages: { pageName: string; windowNames: string[] }[] = [];
+  // Focus-match candidates for the currently-active device group — one entry per
+  // `when` group, so a candidate's window patterns and its extra-condition count
+  // always come from the SAME group (a page with multiple groups yields several
+  // candidates). Scoped to the active device only, matching the scope
+  // getButtonConfig() renders from: scanning every group could resolve a focus
+  // match to a page that lives on another device, which then fails to render here
+  // and shows up as an empty page.
+  function getPageMatchCandidates(): {
+    pageName: string;
+    windowNames: string[];
+    extraConditions: number;
+  }[] {
+    const candidates: { pageName: string; windowNames: string[]; extraConditions: number }[] = [];
 
-    // Check if pages are in page_groups
-    if (config?.page_groups) {
-      for (const [groupName, groupConfig] of Object.entries(config.page_groups)) {
-        const group = groupConfig as any;
+    const group = config?.page_groups?.[device.serial] || config?.page_groups?.default;
+    if (group) {
+      // Known fields that are not page names
+      const knownFields = ['main_page', 'restore_mode', 'on_tick', 'press_effect'];
 
-        // Known fields that are not page names
-        const knownFields = ['main_page', 'restore_mode', 'on_tick', 'press_effect'];
+      // Iterate through all keys in the group
+      for (const [key, value] of Object.entries(group)) {
+        // Skip known fields
+        if (knownFields.includes(key)) continue;
 
-        // Iterate through all keys in the group
-        for (const [key, value] of Object.entries(group)) {
-          // Skip known fields
-          if (knownFields.includes(key)) continue;
-
-          const page = value as any;
-          // Check if this is a page object (has properties like buttons, inherits, etc.)
-          if (typeof page === 'object' && page !== null) {
-            pages.push({
+        const page = value as any;
+        // Check if this is a page object (has properties like buttons, inherits, etc.)
+        if (typeof page === 'object' && page !== null) {
+          for (const g of whenGroups(page.when)) {
+            candidates.push({
               pageName: key,
-              windowNames: whenWindowPatterns(page.when)
+              windowNames: g.windowNames,
+              extraConditions: g.extraConditions
             });
           }
         }
       }
     }
 
-    return pages;
+    return candidates;
   }
 
   // Simple fuzzy matching function - returns similarity score between 0 and 1
@@ -580,19 +602,24 @@
   function findBestPageMatch(target: string): string | null {
     if (!target) return null;
 
-    const allPages = getPagesWithWindowNames();
-    if (allPages.length === 0) return null;
+    const candidates = getPageMatchCandidates();
+    if (candidates.length === 0) return null;
 
     let bestMatch = null;
     let bestScore = 0;
+    let bestExtra = Infinity;
 
-    for (const page of allPages) {
-      // Match against every window pattern the page declares in its `when`
-      for (const windowName of page.windowNames) {
+    for (const candidate of candidates) {
+      // Match against every window pattern this `when` group declares
+      for (const windowName of candidate.windowNames) {
         const score = fuzzyMatch(target, windowName);
-        if (score > bestScore) {
+        // Higher window score wins; on a tie prefer the candidate group with the
+        // fewest extra (non-window) conditions, i.e. the most general match —
+        // mirroring how the runtime falls through to the plain page.
+        if (score > bestScore || (score === bestScore && candidate.extraConditions < bestExtra)) {
           bestScore = score;
-          bestMatch = page.pageName;
+          bestExtra = candidate.extraConditions;
+          bestMatch = candidate.pageName;
         }
       }
     }
