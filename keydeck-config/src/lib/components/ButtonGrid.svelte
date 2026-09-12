@@ -41,7 +41,7 @@
     isTemplate?: boolean;
     pageName?: string;
     onPageTitleClicked?: () => void;
-    onDeviceSelected?: (device: DeviceInfo) => void;
+    onDeviceSelected?: (device: DeviceInfo | null) => void;
     onRefresh?: () => void;
     isEditMode?: boolean;
     onHomeClick?: () => void;
