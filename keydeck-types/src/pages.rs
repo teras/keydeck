@@ -645,10 +645,16 @@ pub enum Action {
     /// By default, spawns the command asynchronously (fire-and-forget).
     /// Set `wait: true` to wait for the command to complete and check its exit status.
     /// When `wait: true`, returns error if command fails (exit code != 0), allowing use with try/else.
+    /// Set `into: name` to capture the command's stdout into the context variable `name`
+    /// (usable via `${var:name}` and in `when` conditions). Capturing implies synchronous
+    /// execution and exit-status checking (like `wait: true`): a non-zero exit returns an
+    /// error and stores nothing; trimmed empty output clears the variable.
     Exec {
         exec: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         wait: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
     },
 
     /// Sets a context variable directly in the daemon (no shell/subprocess), the

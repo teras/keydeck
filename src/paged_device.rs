@@ -592,9 +592,11 @@ impl PagedDevice {
 
         while let Some(action) = actions_iter.next() {
             match action {
-                Action::Exec { exec, wait } => {
+                Action::Exec { exec, wait, into } => {
                     let (shell, flag) = crate::platform::exec_shell();
-                    if wait.unwrap_or(false) {
+                    // Capturing stdout (`into`) inherently requires waiting for the command,
+                    // so it forces synchronous execution and exit-status checking.
+                    if wait.unwrap_or(false) || into.is_some() {
                         // Synchronous: wait for command to complete and check exit status
                         let output = std::process::Command::new(shell)
                             .arg(flag)
@@ -614,6 +616,20 @@ impl PagedDevice {
                                 exit_code,
                                 stderr.trim()
                             ));
+                        }
+
+                        // Capture trimmed stdout into a context variable. Same clear-on-empty
+                        // grammar as `Action::Set`, routed through the same event so it reuses
+                        // the central dedup + page re-evaluation in server.rs.
+                        if let Some(key) = into {
+                            let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                            send(
+                                &self.event_tx,
+                                DeviceEvent::SetContextVar {
+                                    key,
+                                    value: if value.is_empty() { None } else { Some(value) },
+                                },
+                            );
                         }
                     } else {
                         // Asynchronous: fire and forget (original behavior)

@@ -157,7 +157,7 @@
   let actionSummary = $derived.by(() => {
     switch (actionType) {
       case 'exec':
-        return `Execute: ${action.exec || '(empty)'}`;
+        return `Execute: ${action.exec || '(empty)'}${action.into ? ` → \$${action.into}` : ''}`;
       case 'set':
         return `Set: ${action.set || '(empty)'}`;
       case 'jump':
@@ -278,10 +278,25 @@
               type="checkbox"
               checked={action.wait || false}
               onchange={(e) => onUpdate({ ...action, wait: e.currentTarget.checked })}
-              disabled={disabled}
+              disabled={disabled || !!action.into}
             />
             Wait for completion
           </label>
+        </div>
+        <div class="form-row">
+          <label>Store output in</label>
+          <input
+            type="text"
+            value={action.into || ''}
+            oninput={(e) => {
+              const v = e.currentTarget.value.trim();
+              const next = { ...action };
+              if (v) next.into = v; else delete next.into;
+              onUpdate(next);
+            }}
+            placeholder="context variable name (captures stdout; implies wait)"
+            disabled={disabled}
+          />
         </div>
 
       {:else if actionType === 'set'}
