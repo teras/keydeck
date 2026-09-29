@@ -23,6 +23,10 @@ use std::time::Duration;
 /// so the listener consumes no CPU while idle.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How often the listener asks whether a device that could not be opened is ready now
+/// (the device's own backoff decides when a real open is attempted).
+const CONNECT_POLL: Duration = Duration::from_secs(1);
+
 /// Spawns the input-reading loop. Opens its own handle on the device.
 pub fn button_listener(sn: &String, tx: &Sender<DeviceEvent>, active: &Arc<AtomicBool>) {
     let serial = sn.clone();
@@ -31,6 +35,16 @@ pub fn button_listener(sn: &String, tx: &Sender<DeviceEvent>, active: &Arc<Atomi
     thread::spawn(move || {
         if let Some(device) = find_device_by_serial(&serial) {
             verbose_log!("Starting key listener for device {}", serial);
+            // The reader needs an open device. One that cannot be opened yet (boot race,
+            // missing uaccess, busy) is waited for here, within its reconnect backoff,
+            // instead of letting `get_reader()` panic and abort the whole daemon.
+            while !device.ensure_connected() {
+                if !active.load(Ordering::Relaxed) {
+                    verbose_log!("Exiting key listener for device {} before it connected", serial);
+                    return;
+                }
+                thread::sleep(CONNECT_POLL);
+            }
             let reader = device.get_reader();
             let mut consecutive_errors: u32 = 0;
             while active.load(Ordering::Relaxed) {
