@@ -41,6 +41,69 @@ struct PendingActionQueue {
     event_type: WaitEventType,
 }
 
+/// Everything a device draws from, i.e. exactly what a config reload replaces.
+///
+/// These travel together through `PagedDevice::new` and `reload`, and through
+/// `initialize_device` before them; passing them as one value keeps "what the
+/// config says" in one place instead of a parameter list that has to be kept in
+/// the same order at four call sites.
+pub struct DeviceConf {
+    pub pages: Arc<Pages>,
+    pub colors: Arc<Option<IndexMap<String, String>>>,
+    pub button_templates: Arc<Option<IndexMap<String, Button>>>,
+    pub macros: Arc<Option<IndexMap<String, crate::pages::Macro>>>,
+    pub services_config: Arc<Option<IndexMap<String, ServiceConfig>>>,
+    pub services_state: ServicesState,
+    pub services_active: Arc<AtomicBool>,
+    pub brightness: u8,
+    pub background_image: Option<String>,
+}
+
+/// The daemon-wide facilities a device talks to. Unlike `DeviceConf` these
+/// outlive any reload — the same channel, timers and variables are handed to
+/// every device for the lifetime of the process.
+#[derive(Clone)]
+pub struct DaemonServices {
+    pub event_tx: Sender<DeviceEvent>,
+    pub time_manager: Arc<TimeManager>,
+    pub context_vars: ContextVars,
+}
+
+/// What to paint on a single button, resolved from its configuration.
+///
+/// Every caller previously spelled these seven fields out twice — once for a
+/// button with an icon and once for one without — which is the only difference
+/// between the two cases.
+struct ButtonVisual {
+    image: String,
+    image_path: Option<String>,
+    background: Option<String>,
+    draw: Option<Vec<DrawConfig>>,
+    text: Option<TextConfig>,
+    outline: Option<String>,
+    text_color: Option<String>,
+}
+
+impl ButtonVisual {
+    /// An icon-less button still draws its background, graphics and text; it
+    /// simply has no image file to load, so there is no directory to look in.
+    fn of(button: &Button, image_dir: &Option<String>) -> Self {
+        let (image, image_path) = match &button.icon {
+            Some(icon) => (icon.clone(), image_dir.clone()),
+            None => (String::new(), None),
+        };
+        Self {
+            image,
+            image_path,
+            background: button.background.clone(),
+            draw: button.draw.clone(),
+            text: button.text.clone(),
+            outline: button.outline.clone(),
+            text_color: button.text_color.clone(),
+        }
+    }
+}
+
 pub struct PagedDevice {
     device: Box<dyn KeydeckDevice>,
     serial: String,
@@ -61,6 +124,12 @@ pub struct PagedDevice {
     /// Tracks whether the device was openable on the previous cycle, so we can
     /// detect the disconnected→connected transition and force a full redraw.
     was_connected: Cell<bool>,
+    /// Windows shares this device's single HID handle between rendering and
+    /// reading, so the reader cannot exist before the device opens. Tracks
+    /// whether it has been started yet. Other platforms open their own handle
+    /// and wait inside the listener thread, so they need no such state.
+    #[cfg(target_os = "windows")]
+    reader_started: Cell<bool>,
     active_events: Arc<AtomicBool>,
     last_active_page: RefCell<Option<String>>,
     last_auto_target_page: RefCell<Option<String>>,
@@ -74,23 +143,27 @@ pub struct PagedDevice {
 
 impl PagedDevice {
     pub fn new(
-        pages: Arc<Pages>,
+        conf: DeviceConf,
         image_dir: Option<String>,
-        colors: Arc<Option<IndexMap<String, String>>>,
-        button_templates: Arc<Option<IndexMap<String, Button>>>,
-        macros: Arc<Option<IndexMap<String, crate::pages::Macro>>>,
-        services_config: Arc<Option<IndexMap<String, ServiceConfig>>>,
-        services_state: ServicesState,
-        services_active: Arc<AtomicBool>,
-        context_vars: ContextVars,
+        services: &DaemonServices,
         device: Box<dyn KeydeckDevice>,
         serial: String,
-        tx: &Sender<DeviceEvent>,
-        time_manager: Arc<TimeManager>,
         initial_page: Option<String>,
-        brightness: u8,
-        background_image: Option<String>,
     ) -> Self {
+        let DeviceConf {
+            pages,
+            colors,
+            button_templates,
+            macros,
+            services_config,
+            services_state,
+            services_active,
+            brightness,
+            background_image,
+        } = conf;
+        let tx = &services.event_tx;
+        let time_manager = services.time_manager.clone();
+        let context_vars = services.context_vars.clone();
         // Identity is the enumeration serial — the key used for the devices map,
         // per-serial page config, and timer routing. Deriving it from the open
         // handle (device.serial_number()) was fragile: a device that starts
@@ -98,14 +171,6 @@ impl PagedDevice {
         // it after reconnect, breaking timer/wait routing which keys on this.
         let button_count = { device.button_count() as usize };
         let active_events = Arc::new(AtomicBool::new(true));
-        // Input reading strategy is platform-specific (see `listener_button`).
-        // Windows shares this device's single handle (passes the reader); Linux
-        // and macOS open their own handle by serial.
-        #[cfg(target_os = "windows")]
-        button_listener(device.get_reader(), &serial, tx, &active_events);
-        #[cfg(not(target_os = "windows"))]
-        button_listener(&serial, tx, &active_events);
-
         // Initial device setup only runs when the device is actually openable.
         // On a boot-race / missing-permission start the first open here logs a
         // single ERROR + hint and arms the backoff; the reset/clear/background
@@ -113,6 +178,23 @@ impl PagedDevice {
         // error. The disconnected start is recorded in `was_connected` so the
         // first successful tick redraws everything.
         let initially_connected = device.ensure_connected();
+
+        // Input reading strategy is platform-specific (see `listener_button`).
+        // Linux and macOS open their own handle by serial and wait for it inside
+        // the thread. Windows shares this device's handle, so the reader can only
+        // be asked for once the device opens — asking earlier panics, and with
+        // `panic = "abort"` that takes the whole daemon down into the same
+        // restart loop this gate exists to prevent. When the device starts
+        // unopenable the listener is started later, from `handle_tick`.
+        #[cfg(target_os = "windows")]
+        let reader_started = Cell::new(false);
+        #[cfg(target_os = "windows")]
+        if initially_connected {
+            button_listener(device.get_reader(), &serial, tx, &active_events);
+            reader_started.set(true);
+        }
+        #[cfg(not(target_os = "windows"))]
+        button_listener(&serial, tx, &active_events);
         if initially_connected {
             device
                 .reset()
@@ -154,7 +236,7 @@ impl PagedDevice {
                         .pages
                         .get_index(0)
                         .map(|(name, _)| name.clone())
-                        .unwrap_or_else(|| "".to_string()),
+                        .unwrap_or_default(),
                 }
             }
         } else {
@@ -165,7 +247,7 @@ impl PagedDevice {
                     .pages
                     .get_index(0)
                     .map(|(name, _)| name.clone())
-                    .unwrap_or_else(|| "".to_string()),
+                    .unwrap_or_default(),
             }
         };
 
@@ -188,6 +270,8 @@ impl PagedDevice {
             button_canvases: RefCell::new(vec![None; button_count]),
             button_pressed: RefCell::new(vec![false; button_count]),
             was_connected: Cell::new(initially_connected),
+            #[cfg(target_os = "windows")]
+            reader_started,
             active_events,
             last_active_page: RefCell::new(None),
             last_auto_target_page: RefCell::new(None),
@@ -274,7 +358,7 @@ impl PagedDevice {
 
     /// Returns the name of the currently displayed page, or None if no page is set
     pub fn get_current_page_name(&self) -> Option<String> {
-        let current_page_idx = { self.current_page_ref.borrow().clone() };
+        let current_page_idx = { *self.current_page_ref.borrow() };
         if current_page_idx == usize::MAX {
             None
         } else {
@@ -297,6 +381,21 @@ impl PagedDevice {
         // redraw: after a permission fix / replug the device's screen state is
         // unknown, and the per-button cache would otherwise suppress redraws.
         let connected = self.device.ensure_connected();
+
+        // A device that was unopenable at startup has no reader yet on Windows;
+        // now that it opens, start reading. Once only — the flag is never reset,
+        // since the listener survives reconnects on its own.
+        #[cfg(target_os = "windows")]
+        if connected && !self.reader_started.get() {
+            button_listener(
+                self.device.get_reader(),
+                &self.serial,
+                &self.event_tx,
+                &self.active_events,
+            );
+            self.reader_started.set(true);
+        }
+
         if connected != self.was_connected.get() {
             self.was_connected.set(connected);
             if connected {
@@ -312,7 +411,7 @@ impl PagedDevice {
             return;
         }
 
-        let current_page = { self.current_page_ref.borrow().clone() };
+        let current_page = { *self.current_page_ref.borrow() };
         if let Some(page) = self.find_page(current_page) {
             if let Some(actions) = &page.on_tick {
                 if let Err(e) = self.execute_actions(actions.clone()) {
@@ -335,18 +434,18 @@ impl PagedDevice {
     }
 
     /// Reload configuration without reinitializing the device
-    pub fn reload(
-        &mut self,
-        pages: Arc<Pages>,
-        colors: Arc<Option<IndexMap<String, String>>>,
-        button_templates: Arc<Option<IndexMap<String, Button>>>,
-        macros: Arc<Option<IndexMap<String, crate::pages::Macro>>>,
-        services_config: Arc<Option<IndexMap<String, ServiceConfig>>>,
-        services_state: ServicesState,
-        services_active: Arc<AtomicBool>,
-        brightness: u8,
-        background_image: Option<String>,
-    ) {
+    pub fn reload(&mut self, conf: DeviceConf) {
+        let DeviceConf {
+            pages,
+            colors,
+            button_templates,
+            macros,
+            services_config,
+            services_state,
+            services_active,
+            brightness,
+            background_image,
+        } = conf;
         verbose_log!("Reloading configuration for device {}", self.serial);
 
         // Get current page name before updating pages reference
@@ -505,7 +604,7 @@ impl PagedDevice {
         }
 
         self.cancel_pending_actions();
-        let current_page = { self.current_page_ref.borrow().clone() };
+        let current_page = { *self.current_page_ref.borrow() };
         if let Some(button) = self.find_button(current_page, button_id) {
             if let Some(actions) = &button.actions {
                 if let Err(e) = self.execute_actions(actions.clone()) {
@@ -551,7 +650,7 @@ impl PagedDevice {
             .macros
             .as_ref()
             .as_ref()
-            .ok_or_else(|| format!("No macros defined"))?;
+            .ok_or_else(|| "No macros defined".to_string())?;
         let macro_def = macros
             .get(&macro_name)
             .ok_or_else(|| format!("Macro '{}' not found", macro_name))?;
@@ -818,7 +917,7 @@ impl PagedDevice {
                         RefreshTarget::Dynamic(_) => {
                             // Refresh all dynamic buttons
                             verbose_log!("Refresh: updating all dynamic buttons");
-                            let current_page = { self.current_page_ref.borrow().clone() };
+                            let current_page = { *self.current_page_ref.borrow() };
                             let button_count = self.device.button_count();
 
                             for button_id in 1..=button_count {
@@ -857,7 +956,7 @@ impl PagedDevice {
 
     pub fn encoder_up(&self, encoder_id: u8) {
         self.cancel_pending_actions();
-        let current_page = { self.current_page_ref.borrow().clone() };
+        let current_page = { *self.current_page_ref.borrow() };
         if let Some(encoder) = self.find_encoder(current_page, encoder_id) {
             if let Some(actions) = &encoder.press {
                 if let Err(e) = self.execute_actions(actions.clone()) {
@@ -869,7 +968,7 @@ impl PagedDevice {
 
     pub fn encoder_twist(&self, encoder_id: u8, value: i8) {
         self.cancel_pending_actions();
-        let current_page = { self.current_page_ref.borrow().clone() };
+        let current_page = { *self.current_page_ref.borrow() };
         if let Some(encoder) = self.find_encoder(current_page, encoder_id) {
             let actions = if value > 0 {
                 &encoder.twist_right
@@ -919,7 +1018,7 @@ impl PagedDevice {
             return;
         }
         if !force_change {
-            let old_page = { self.current_page_ref.borrow().clone() };
+            let old_page = { *self.current_page_ref.borrow() };
             if let Some((name, page)) = self.pages.pages.get_index(old_page) {
                 if page.lock.unwrap_or(false) {
                     detail_log!(
@@ -1093,7 +1192,7 @@ impl PagedDevice {
             ));
         }
 
-        let current_page = { self.current_page_ref.borrow().clone() };
+        let current_page = { *self.current_page_ref.borrow() };
 
         // If button has no config, nothing to refresh
         let button = match self.find_button(current_page, button_id) {
@@ -1111,31 +1210,11 @@ impl PagedDevice {
 
         // Re-render button (update_button will evaluate dynamic params internally)
         let mut invalid_indices = Vec::new();
-        if let Some(icon) = &button.icon {
-            self.update_button(
-                icon,
-                self.image_dir.clone(),
-                button.background.clone(),
-                button.draw.clone(),
-                button.text.clone(),
-                button.outline.clone(),
-                button.text_color.clone(),
-                button_id,
-                &mut invalid_indices,
-            );
-        } else {
-            self.update_button(
-                "",
-                None,
-                button.background.clone(),
-                button.draw.clone(),
-                button.text.clone(),
-                button.outline.clone(),
-                button.text_color.clone(),
-                button_id,
-                &mut invalid_indices,
-            );
-        }
+        self.update_button(
+            ButtonVisual::of(button, &self.image_dir),
+            button_id,
+            &mut invalid_indices,
+        );
 
         // Flush to device
         self.device
@@ -1147,16 +1226,20 @@ impl PagedDevice {
 
     fn update_button(
         &self,
-        image: &str,
-        image_path: Option<String>,
-        background: Option<String>,
-        draw: Option<Vec<DrawConfig>>,
-        text: Option<TextConfig>,
-        outline: Option<String>,
-        text_color: Option<String>,
+        visual: ButtonVisual,
         button_index: u8,
         invalid_indices: &mut Vec<u8>,
     ) {
+        let ButtonVisual {
+            image,
+            image_path,
+            background,
+            draw,
+            text,
+            outline,
+            text_color,
+        } = visual;
+        let image = image.as_str();
         // Do not render or load icons from disk while the device is unopenable.
         // The tick loop is already gated in handle_tick; this also covers
         // button/focus-driven renders that arrive during a disconnect.
@@ -1209,7 +1292,7 @@ impl PagedDevice {
         }
 
         // Find the icon path if provided
-        let image_exists = if image.len() > 0 {
+        let image_exists = if !image.is_empty() {
             find_path(image, image_path.clone())
         } else {
             Some(image.to_string())
@@ -1217,7 +1300,7 @@ impl PagedDevice {
         let image_path = if let Some(image) = image_exists {
             image
         } else {
-            if image.len() > 0 {
+            if !image.is_empty() {
                 warn_log!("Image not found: {}", image);
             }
             "".to_string()
@@ -1397,15 +1480,19 @@ impl PagedDevice {
 
                             graphics_renderer::render_bar(
                                 &mut canvas,
-                                x,
-                                y,
+                                graphics_renderer::Area {
+                                    x,
+                                    y,
+                                    width: draw_width,
+                                    height: draw_height,
+                                },
                                 value,
                                 range,
-                                draw_width,
-                                draw_height,
                                 color,
-                                draw_config.segments,
-                                direction,
+                                graphics_renderer::BarStyle {
+                                    segments: draw_config.segments,
+                                    direction,
+                                },
                             );
                         }
                     }
@@ -1415,12 +1502,14 @@ impl PagedDevice {
                                 self.get_color_for_value(draw_config, value, range, base_color);
                             graphics_renderer::render_gauge(
                                 &mut canvas,
-                                x,
-                                y,
+                                graphics_renderer::Area {
+                                    x,
+                                    y,
+                                    width: draw_width,
+                                    height: draw_height,
+                                },
                                 value,
                                 range,
-                                draw_width,
-                                draw_height,
                                 color,
                             );
                         }
@@ -1460,16 +1549,20 @@ impl PagedDevice {
 
                             graphics_renderer::render_multi_bar(
                                 &mut canvas,
-                                x,
-                                y,
+                                graphics_renderer::Area {
+                                    x,
+                                    y,
+                                    width: draw_width,
+                                    height: draw_height,
+                                },
                                 &values,
                                 range,
-                                draw_width,
-                                draw_height,
                                 &colors,
                                 bar_spacing,
-                                draw_config.segments,
-                                direction,
+                                graphics_renderer::BarStyle {
+                                    segments: draw_config.segments,
+                                    direction,
+                                },
                             );
                         }
                     }
@@ -1587,35 +1680,15 @@ impl PagedDevice {
         }
 
         let button_count = self.device.button_count();
-        let current_page = { self.current_page_ref.borrow().clone() };
+        let current_page = { *self.current_page_ref.borrow() };
         let mut invalid_indices = Vec::new();
         for button_index in 1..=button_count {
             if let Some(button) = self.find_button(current_page, button_index).as_ref() {
-                if let Some(icon) = &button.icon {
-                    self.update_button(
-                        icon,
-                        self.image_dir.clone(),
-                        button.background.clone(),
-                        button.draw.clone(),
-                        button.text.clone(),
-                        button.outline.clone(),
-                        button.text_color.clone(),
-                        button_index,
-                        &mut invalid_indices,
-                    );
-                } else {
-                    self.update_button(
-                        "",
-                        None,
-                        button.background.clone(),
-                        button.draw.clone(),
-                        button.text.clone(),
-                        button.outline.clone(),
-                        button.text_color.clone(),
-                        button_index,
-                        &mut invalid_indices,
-                    );
-                }
+                self.update_button(
+                    ButtonVisual::of(button, &self.image_dir),
+                    button_index,
+                    &mut invalid_indices,
+                );
             } else {
                 self.clear_button(button_index);
             }
@@ -1632,7 +1705,7 @@ impl PagedDevice {
     fn set_page(&self, page_name: &String, is_auto: bool) -> Result<(), String> {
         let page = self.pages.pages.get_index_of(page_name);
         if let Some(page) = page {
-            let old_page = { self.current_page_ref.borrow_mut().clone() };
+            let old_page = { *self.current_page_ref.borrow_mut() };
             if page != old_page {
                 detail_log!("[{}] Page changed to '{}'", self.serial, page_name);
 
@@ -1650,7 +1723,7 @@ impl PagedDevice {
                         .pages
                         .pages
                         .get_index(page)
-                        .map_or(true, |(_, target_page)| !target_page.lock.unwrap_or(false))
+                        .is_none_or(|(_, target_page)| !target_page.lock.unwrap_or(false))
                     {
                         self.last_active_page.take();
                     }

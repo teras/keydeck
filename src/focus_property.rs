@@ -135,7 +135,7 @@ fn set_focus_x11(class: &String, title: &String) -> Result<(), String> {
                 false,
                 root,
                 EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-                &event,
+                event,
             )
             .map_err(|e| format!("Failed to send _NET_ACTIVE_WINDOW event: {}", e))?;
 

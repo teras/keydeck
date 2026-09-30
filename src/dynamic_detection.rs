@@ -78,7 +78,7 @@ fn has_dynamic_in_actions(
             }
             Action::Macro(macro_call) => {
                 // Check call-site parameters for dynamic content
-                for (_param_name, param_value) in &macro_call.params {
+                for param_value in macro_call.params.values() {
                     if has_dynamic_pattern(param_value) {
                         return true;
                     }
@@ -113,11 +113,10 @@ fn has_dynamic_in_actions(
                     return true;
                 }
             }
-            Action::Not { not_action } => {
-                if has_dynamic_in_actions(&[*not_action.clone()], macros, visited_macros) {
+            Action::Not { not_action }
+                if has_dynamic_in_actions(&[*not_action.clone()], macros, visited_macros) => {
                     return true;
                 }
-            }
             // Other actions (Jump, AutoJump, Wait, WaitFor, Return, Fail, Refresh) don't have dynamic content
             _ => {}
         }
@@ -182,7 +181,7 @@ fn scan_yaml_value(
         serde_yaml_ng::Value::Mapping(map) => {
             // Check if this is a macro call
             if let Some(serde_yaml_ng::Value::String(macro_name)) =
-                map.get(&serde_yaml_ng::Value::String("macro".to_string()))
+                map.get(serde_yaml_ng::Value::String("macro".to_string()))
             {
                 // Extract call-site parameters
                 let mut call_params = HashMap::new();
@@ -197,7 +196,7 @@ fn scan_yaml_value(
                 }
 
                 // Check call-site parameters
-                for (_, param_value) in &call_params {
+                for param_value in call_params.values() {
                     if has_dynamic_pattern(param_value) {
                         return true;
                     }
@@ -284,7 +283,7 @@ pub fn compute_all_dynamic_flags(conf: &mut KeyDeckConf) {
     // Second pass: Scan all page buttons (after template resolution)
     for (_, pages) in &mut conf.page_groups {
         for (_, page) in &mut pages.pages {
-            for (_, button_config) in &mut page.buttons {
+            for button_config in page.buttons.values_mut() {
                 if let ButtonConfig::Detailed(button) = button_config {
                     button.is_dynamic_computed = is_button_dynamic(button, &macros);
                 }

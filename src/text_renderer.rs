@@ -300,10 +300,10 @@ fn render_text_on_canvas_internal(
                 // Alpha blend
                 let alpha = src[3] as f32 / 255.0;
                 let inv_alpha = 1.0 - alpha;
-                dst[0] = ((src[0] as f32 * alpha + dst[0] as f32 * inv_alpha) as u8).min(255);
-                dst[1] = ((src[1] as f32 * alpha + dst[1] as f32 * inv_alpha) as u8).min(255);
-                dst[2] = ((src[2] as f32 * alpha + dst[2] as f32 * inv_alpha) as u8).min(255);
-                dst[3] = ((src[3] as f32 + dst[3] as f32 * inv_alpha) as u8).min(255);
+                dst[0] = (src[0] as f32 * alpha + dst[0] as f32 * inv_alpha) as u8;
+                dst[1] = (src[1] as f32 * alpha + dst[1] as f32 * inv_alpha) as u8;
+                dst[2] = (src[2] as f32 * alpha + dst[2] as f32 * inv_alpha) as u8;
+                dst[3] = (src[3] as f32 + dst[3] as f32 * inv_alpha) as u8;
             }
         }
 
@@ -386,7 +386,7 @@ fn render_line_on_canvas(
         &mut swash_cache,
         cosmic_color,
         |x, y, w, h, color| {
-            let final_x = x as i32;
+            let final_x = x;
             let final_y = (y as f32 + y_offset) as i32;
 
             if final_x >= 0 && final_y >= 0 {
@@ -416,10 +416,10 @@ fn draw_glyph(canvas: &mut RgbaImage, x: i32, y: i32, w: u32, h: u32, color: Col
             let alpha = color.a() as f32 / 255.0;
             let inv_alpha = 1.0 - alpha;
 
-            pixel[0] = ((color.r() as f32 * alpha + pixel[0] as f32 * inv_alpha) as u8).min(255);
-            pixel[1] = ((color.g() as f32 * alpha + pixel[1] as f32 * inv_alpha) as u8).min(255);
-            pixel[2] = ((color.b() as f32 * alpha + pixel[2] as f32 * inv_alpha) as u8).min(255);
-            pixel[3] = ((color.a() as f32 + pixel[3] as f32 * inv_alpha) as u8).min(255);
+            pixel[0] = (color.r() as f32 * alpha + pixel[0] as f32 * inv_alpha) as u8;
+            pixel[1] = (color.g() as f32 * alpha + pixel[1] as f32 * inv_alpha) as u8;
+            pixel[2] = (color.b() as f32 * alpha + pixel[2] as f32 * inv_alpha) as u8;
+            pixel[3] = (color.a() as f32 + pixel[3] as f32 * inv_alpha) as u8;
         }
     }
 }

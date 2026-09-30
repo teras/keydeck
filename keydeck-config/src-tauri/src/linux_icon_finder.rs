@@ -61,12 +61,10 @@ fn scan_desktop_files() -> Result<Vec<AppInfo>, String> {
         let entries = fs::read_dir(&dir)
             .map_err(|e| format!("Failed to read directory {}: {}", dir.display(), e))?;
 
-        for entry in entries {
-            if let Ok(entry) = entry {
-                let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) == Some("desktop") {
-                    desktop_files.push(path);
-                }
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("desktop") {
+                desktop_files.push(path);
             }
         }
     }
@@ -84,7 +82,7 @@ fn scan_desktop_files() -> Result<Vec<AppInfo>, String> {
 
     // Sort by name
     let mut apps = apps;
-    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps.sort_by_key(|a| a.name.to_lowercase());
 
     Ok(apps)
 }
@@ -168,8 +166,7 @@ fn cache_and_normalize_icon(source_path: &Path) -> Result<PathBuf, String> {
     // Convert source path to safe filename: /usr/share/icons/audacity.xpm -> _usr_share_icons_audacity.xpm.png
     let safe_name = source_path
         .to_string_lossy()
-        .replace('/', "_")
-        .replace('\\', "_");
+        .replace(['/', '\\'], "_");
     let cache_path = cache_dir.join(format!("{}.png", safe_name));
 
     // Check if cache is valid (exists and is newer than source)

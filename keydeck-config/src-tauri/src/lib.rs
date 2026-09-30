@@ -680,7 +680,7 @@ fn ensure_default_icon_dir() -> Result<String, String> {
 #[tauri::command]
 async fn list_applications() -> Result<Vec<linux_icon_finder::AppInfo>, String> {
     // Run the blocking operation on a background thread
-    let apps = tokio::task::spawn_blocking(|| linux_icon_finder::find_applications())
+    let apps = tokio::task::spawn_blocking(linux_icon_finder::find_applications)
         .await
         .map_err(|e| format!("Task join error: {}", e))??;
 
@@ -1040,10 +1040,8 @@ async fn stream_journal_logs(window: tauri::Window) -> Result<(), String> {
             Ok(mut process) => {
                 if let Some(stdout) = process.stdout.take() {
                     let reader = BufReader::new(stdout);
-                    for line in reader.lines() {
-                        if let Ok(line) = line {
-                            let _ = window.emit("log-entry", line);
-                        }
+                    for line in reader.lines().map_while(Result::ok) {
+                        let _ = window.emit("log-entry", line);
                     }
                 }
             }

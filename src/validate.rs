@@ -453,7 +453,7 @@ fn validate_button_def_references(conf: &KeyDeckConf, result: &mut ValidationRes
     // Collect all button definition references
     for (_group_name, page_group) in &conf.page_groups {
         for (_page_name, page) in &page_group.pages {
-            for (_button_key, button_config) in &page.buttons {
+            for button_config in page.buttons.values() {
                 // Check if this is a button definition reference
                 if let ButtonConfig::Template(ref_name) = button_config {
                     referenced_button_defs.insert(ref_name.clone());
@@ -510,7 +510,7 @@ fn validate_icon_files(conf: &KeyDeckConf, result: &mut ValidationResult, json_o
     // Collect all icon references from pages
     for (_group_name, page_group) in &conf.page_groups {
         for (_page_name, page) in &page_group.pages {
-            for (_button_key, button_config) in &page.buttons {
+            for button_config in page.buttons.values() {
                 if let ButtonConfig::Detailed(button) = button_config {
                     if let Some(icon) = &button.icon {
                         referenced_icons.insert(icon.clone());

@@ -197,7 +197,7 @@ mod linux {
         name == "org.kde.konsole"
             || name
                 .strip_prefix("org.kde.konsole-")
-                .map_or(false, |s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
     }
 
     /// Reads the `MainWindow_N` child object indices under `/konsole` by
@@ -332,7 +332,7 @@ mod linux {
                 cur = ppid;
                 depth += 1;
             }
-            if best.as_ref().map_or(true, |(_, d)| depth > *d) {
+            if best.as_ref().is_none_or(|(_, d)| depth > *d) {
                 best = Some((prog, depth));
             }
         }

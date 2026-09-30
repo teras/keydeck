@@ -79,7 +79,7 @@ pub fn backup_config_directory(zip_path: &str) -> Result<(), String> {
             // Convert target to string to preserve it exactly as-is
             let target_str = target
                 .to_str()
-                .ok_or_else(|| format!("Invalid symlink target path encoding"))?;
+                .ok_or_else(|| "Invalid symlink target path encoding".to_string())?;
 
             // Use add_symlink to manually write the symlink with exact target
             zip.add_symlink(&name, target_str, options)

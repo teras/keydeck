@@ -35,14 +35,19 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
+/// A registry of reply channels keyed by the tag the D-Bus callback carries,
+/// so a callback reaches the client that asked for it and no other.
+type ChannelRegistry<T> = LazyLock<Arc<RwLock<HashMap<String, MpscSender<T>>>>>;
+
+fn new_channel_registry<T>() -> Arc<RwLock<HashMap<String, MpscSender<T>>>> {
+    Arc::new(RwLock::new(HashMap::new()))
+}
+
 // Global channels for routing D-Bus callbacks to the correct client
-static ACTIVATE_CHANNELS: LazyLock<Arc<RwLock<HashMap<String, MpscSender<String>>>>> =
-    LazyLock::new(|| Arc::new(RwLock::new(HashMap::new())));
-static LISTENER_CHANNELS: LazyLock<Arc<RwLock<HashMap<String, MpscSender<WindowInfo>>>>> =
-    LazyLock::new(|| Arc::new(RwLock::new(HashMap::new())));
+static ACTIVATE_CHANNELS: ChannelRegistry<String> = LazyLock::new(new_channel_registry);
+static LISTENER_CHANNELS: ChannelRegistry<WindowInfo> = LazyLock::new(new_channel_registry);
 // Proof-of-life confirmations, keyed by per-start confirm tag.
-static CONFIRM_CHANNELS: LazyLock<Arc<RwLock<HashMap<String, MpscSender<()>>>>> =
-    LazyLock::new(|| Arc::new(RwLock::new(HashMap::new())));
+static CONFIRM_CHANNELS: ChannelRegistry<()> = LazyLock::new(new_channel_registry);
 
 /// Information about a window
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,17 +59,17 @@ pub struct WindowInfo {
 /// Errors that can occur during KWin scripting operations
 #[derive(Debug)]
 pub enum Error {
-    DBusError(String),
-    ScriptError(String),
-    IOError(String),
+    DBus(String),
+    Script(String),
+    Io(String),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::DBusError(e) => write!(f, "D-Bus error: {}", e),
-            Error::ScriptError(e) => write!(f, "Script error: {}", e),
-            Error::IOError(e) => write!(f, "I/O error: {}", e),
+            Error::DBus(e) => write!(f, "D-Bus error: {}", e),
+            Error::Script(e) => write!(f, "Script error: {}", e),
+            Error::Io(e) => write!(f, "I/O error: {}", e),
         }
     }
 }
@@ -141,17 +146,17 @@ impl KWinScriptClient {
     pub fn new() -> Result<Self, Error> {
         // zbus::blocking requires a tokio runtime context on the current thread
         let runtime = Runtime::new()
-            .map_err(|e| Error::DBusError(format!("Failed to create tokio runtime: {}", e)))?;
+            .map_err(|e| Error::DBus(format!("Failed to create tokio runtime: {}", e)))?;
         let _guard = runtime.enter();
 
         let conn = zbus::blocking::Connection::session()
-            .map_err(|e| Error::DBusError(format!("Failed to connect to session bus: {}", e)))?;
+            .map_err(|e| Error::DBus(format!("Failed to connect to session bus: {}", e)))?;
 
         // Register callback handler for incoming KWin script responses
         conn.object_server()
             .at("/onl/ycode/keydeck", CallbackHandler)
             .map_err(|e| {
-                Error::DBusError(format!("Failed to register callback handler: {}", e))
+                Error::DBus(format!("Failed to register callback handler: {}", e))
             })?;
 
         // Try to own the stable well-known name. The first client (the daemon's focus
@@ -165,7 +170,7 @@ impl KWinScriptClient {
             Ok(RequestNameReply::PrimaryOwner) => WELL_KNOWN_NAME.to_string(),
             _ => conn
                 .unique_name()
-                .ok_or_else(|| Error::DBusError("No unique bus name".to_string()))?
+                .ok_or_else(|| Error::DBus("No unique bus name".to_string()))?
                 .to_string(),
         };
 
@@ -219,7 +224,7 @@ impl KWinScriptClient {
                 method,
                 body,
             )
-            .map_err(|e| Error::DBusError(format!("Failed to call {}.{}: {}", interface, method, e)))
+            .map_err(|e| Error::DBus(format!("Failed to call {}.{}: {}", interface, method, e)))
     }
 
     /// Parse `<node name="ScriptN">` child-node entries out of an Introspect XML blob.
@@ -247,7 +252,7 @@ impl KWinScriptClient {
         let xml: String = reply
             .body()
             .deserialize()
-            .map_err(|e| Error::DBusError(format!("Failed to read introspection XML: {}", e)))?;
+            .map_err(|e| Error::DBus(format!("Failed to read introspection XML: {}", e)))?;
         Ok(Self::parse_script_nodes(&xml))
     }
 
@@ -280,7 +285,7 @@ impl KWinScriptClient {
                 let script_id: i32 = reply
                     .body()
                     .deserialize()
-                    .map_err(|e| Error::DBusError(format!("Failed to read script ID: {}", e)))?;
+                    .map_err(|e| Error::DBus(format!("Failed to read script ID: {}", e)))?;
 
                 // KWin returns a negative id (-1) when `plugin_name` is already loaded.
                 // No node is created, so `Script{id}` would be absent from the snapshot
@@ -328,7 +333,7 @@ impl KWinScriptClient {
                     let _ = fs::remove_file(&pad_path);
                 }
             }
-            Err(Error::ScriptError(format!(
+            Err(Error::Script(format!(
                 "Could not obtain a provably fresh script node for '{}' after {} attempts",
                 plugin_name, MAX_ACQUIRE_ATTEMPTS
             )))
@@ -433,10 +438,10 @@ impl KWinScriptClient {
         // Write script to temp file
         let script_file_path = self.temp_dir.join(format!("{}.js", script_name));
         fs::write(&script_file_path, script)
-            .map_err(|e| Error::IOError(format!("Failed to write script file: {}", e)))?;
+            .map_err(|e| Error::Io(format!("Failed to write script file: {}", e)))?;
 
         let script_path_str = script_file_path.to_str().ok_or_else(|| {
-            Error::DBusError(format!(
+            Error::DBus(format!(
                 "Script path contains invalid UTF-8: {:?}",
                 script_file_path
             ))
@@ -475,7 +480,7 @@ impl KWinScriptClient {
                 &(script_name.as_str(),),
             );
             let _ = fs::remove_file(&script_file_path);
-            return Err(Error::ScriptError(format!("Failed to run script: {}", e)));
+            return Err(Error::Script(format!("Failed to run script: {}", e)));
         }
 
         // Wait for result with timeout. 2s (matching the listener confirm) so a busy
@@ -502,8 +507,8 @@ impl KWinScriptClient {
 
         match final_result.as_deref() {
             Some("activated") => Ok(()),
-            Some("not_found") => Err(Error::ScriptError("Window not found".to_string())),
-            _ => Err(Error::ScriptError(
+            Some("not_found") => Err(Error::Script("Window not found".to_string())),
+            _ => Err(Error::Script(
                 "No response from activation script".to_string(),
             )),
         }
@@ -598,7 +603,7 @@ impl KWinScriptClient {
         let script_file_path = self.temp_dir.join(format!("{}.js", LISTENER_SCRIPT_NAME));
         if let Err(e) = fs::write(&script_file_path, script) {
             LISTENER_CHANNELS.write().unwrap().remove(LISTENER_METHOD_NAME);
-            return Err(Error::IOError(format!(
+            return Err(Error::Io(format!(
                 "Failed to write listener script: {}",
                 e
             )));
@@ -609,7 +614,7 @@ impl KWinScriptClient {
             None => {
                 LISTENER_CHANNELS.write().unwrap().remove(LISTENER_METHOD_NAME);
                 let _ = fs::remove_file(&script_file_path);
-                return Err(Error::DBusError(format!(
+                return Err(Error::DBus(format!(
                     "Listener script path contains invalid UTF-8: {:?}",
                     script_file_path
                 )));
@@ -645,7 +650,7 @@ impl KWinScriptClient {
         // KWin reads the script file lazily at run() time, not at loadScript() time.
         if let Err(e) = self.kwin_call(&script_path, "org.kde.kwin.Script", "run", &()) {
             self.abort_listener_start(&confirm_tag, &script_file_path);
-            return Err(Error::ScriptError(format!(
+            return Err(Error::Script(format!(
                 "Failed to run listener script: {}",
                 e
             )));
@@ -660,7 +665,7 @@ impl KWinScriptClient {
 
         if !confirmed {
             self.abort_listener_start(&confirm_tag, &script_file_path);
-            return Err(Error::ScriptError(
+            return Err(Error::Script(
                 "Listener script did not confirm startup (no proof-of-life signal)".to_string(),
             ));
         }

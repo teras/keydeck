@@ -56,6 +56,11 @@ impl ElgatoDevice {
         self.enabled
     }
 
+    // `StreamDeck` is not `Sync`, but `ElgatoDevice` — which holds this handle —
+    // carries an `unsafe impl Send + Sync` (above), so the handle does travel
+    // across threads. The atomic refcount is therefore load-bearing; swapping in
+    // `Rc` as the lint suggests would race on the count with nothing to catch it.
+    #[allow(clippy::arc_with_non_send_sync)]
     pub fn get_deck(&self) -> Arc<StreamDeck> {
         self.deck
             .borrow_mut()

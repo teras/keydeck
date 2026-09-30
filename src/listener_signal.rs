@@ -10,7 +10,7 @@ use std::thread;
 pub fn listener_signal(tx: &Sender<DeviceEvent>) {
     let tx = tx.clone();
     thread::spawn(move || {
-        let mut signals = match Signals::new(&[SIGINT, SIGTERM, SIGHUP]) {
+        let mut signals = match Signals::new([SIGINT, SIGTERM, SIGHUP]) {
             Ok(s) => s,
             Err(e) => {
                 error_log!("Failed to initialize signal handler: {}", e);

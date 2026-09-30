@@ -82,19 +82,34 @@ pub enum BarDirection {
     BottomToTop,
 }
 
+/// Where a graphic is drawn on the button canvas.
+#[derive(Debug, Clone, Copy)]
+pub struct Area {
+    pub x: i64,
+    pub y: i64,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// How a bar is drawn, independent of where and what value it shows.
+#[derive(Debug, Clone, Copy)]
+pub struct BarStyle {
+    /// Split the bar into discrete segments instead of a solid fill.
+    pub segments: Option<u32>,
+    pub direction: BarDirection,
+}
+
 /// Render a progress bar directly onto canvas with support for all four directions
 pub fn render_bar(
     canvas: &mut RgbaImage,
-    x: i64,
-    y: i64,
+    area: Area,
     value: f32,
     range: (f32, f32),
-    width: u32,
-    height: u32,
     color: (u8, u8, u8),
-    segments: Option<u32>,
-    direction: BarDirection,
+    style: BarStyle,
 ) {
+    let Area { x, y, width, height } = area;
+    let BarStyle { segments, direction } = style;
     // Calculate percentage
     let (min, max) = range;
     let value = value.clamp(min, max);
@@ -215,14 +230,12 @@ pub fn render_bar(
 /// Render a circular gauge (arc from bottom going clockwise) directly onto canvas
 pub fn render_gauge(
     canvas: &mut RgbaImage,
-    x: i64,
-    y: i64,
+    area: Area,
     value: f32,
     range: (f32, f32),
-    width: u32,
-    height: u32,
     color: (u8, u8, u8),
 ) {
+    let Area { x, y, width, height } = area;
     // Calculate percentage
     let (min, max) = range;
     let value = value.clamp(min, max);
@@ -262,17 +275,15 @@ pub fn render_gauge(
 /// and each bar can fill in any of the 4 directions
 pub fn render_multi_bar(
     canvas: &mut RgbaImage,
-    x: i64,
-    y: i64,
+    area: Area,
     values: &[f32],
     range: (f32, f32),
-    width: u32,
-    height: u32,
     colors: &[(u8, u8, u8)],
     bar_spacing: u32,
-    segments: Option<u32>,
-    direction: BarDirection,
+    style: BarStyle,
 ) {
+    let Area { x, y, width, height } = area;
+    let BarStyle { direction, .. } = style;
     if values.is_empty() {
         return;
     }
@@ -288,9 +299,13 @@ pub fn render_multi_bar(
             for (i, &value) in values.iter().enumerate() {
                 let bar_y = y + (i as u32 * (bar_height + bar_spacing)) as i64;
                 let color = colors.get(i).copied().unwrap_or((255, 255, 255));
-                render_bar(
-                    canvas, x, bar_y, value, range, width, bar_height, color, segments, direction,
-                );
+                let bar = Area {
+                    x,
+                    y: bar_y,
+                    width,
+                    height: bar_height,
+                };
+                render_bar(canvas, bar, value, range, color, style);
             }
         }
         BarDirection::TopToBottom | BarDirection::BottomToTop => {
@@ -301,9 +316,13 @@ pub fn render_multi_bar(
             for (i, &value) in values.iter().enumerate() {
                 let bar_x = x + (i as u32 * (bar_width + bar_spacing)) as i64;
                 let color = colors.get(i).copied().unwrap_or((255, 255, 255));
-                render_bar(
-                    canvas, bar_x, y, value, range, bar_width, height, color, segments, direction,
-                );
+                let bar = Area {
+                    x: bar_x,
+                    y,
+                    width: bar_width,
+                    height,
+                };
+                render_bar(canvas, bar, value, range, color, style);
             }
         }
     }

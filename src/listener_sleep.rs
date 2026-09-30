@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025 Panayotis Katsaloulis
 
+use crate::listener_device::{forget_all_devices, KnownDevices};
 use crate::event::DeviceEvent;
 use crate::error_log;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,11 +23,11 @@ trait Login1Manager {
 pub fn listener_sleep(
     tx: &Sender<DeviceEvent>,
     still_active: &Arc<AtomicBool>,
-    should_reset: &Arc<AtomicBool>,
+    known: &KnownDevices,
 ) {
     let tx = tx.clone();
     let still_active = still_active.clone();
-    let should_reset = should_reset.clone();
+    let known = known.clone();
     thread::spawn(move || {
         // zbus::blocking requires a tokio runtime context on the current thread
         let rt = match Runtime::new() {
@@ -69,7 +70,9 @@ pub fn listener_sleep(
                 Ok(args) => {
                     let _ = tx.send(DeviceEvent::Sleep { sleep: args.start });
                     if args.start {
-                        should_reset.store(true, Ordering::Relaxed);
+                        // Every handle is invalid across suspend, so drop them all
+                        // and let enumeration reopen whatever comes back.
+                        forget_all_devices(&known);
                     }
                 }
                 Err(e) => {

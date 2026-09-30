@@ -63,7 +63,7 @@ fn try_x11_listener(tx: &Sender<DeviceEvent>, active: &Arc<AtomicBool>) -> bool 
     while active.load(std::sync::atomic::Ordering::Relaxed) {
         match listener.get_next_focus_change() {
             Ok((class, title)) => {
-                send(&tx, DeviceEvent::FocusChanges { class, title });
+                send(tx, DeviceEvent::FocusChanges { class, title });
             }
             Err(e) => {
                 error_log!("X11 focus listener error: {}", e);

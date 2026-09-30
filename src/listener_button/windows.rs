@@ -26,11 +26,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(8);
 /// used for rendering, so the device is opened exactly once.
 pub fn button_listener(
     reader: Arc<dyn DeviceReader>,
-    sn: &String,
+    sn: &str,
     tx: &Sender<DeviceEvent>,
     active: &Arc<AtomicBool>,
 ) {
-    let serial = sn.clone();
+    let serial = sn.to_string();
     let active = active.clone();
     let tx = tx.clone();
     thread::spawn(move || {
@@ -55,10 +55,11 @@ pub fn button_listener(
                     );
                     if consecutive_errors >= MAX_CONSECUTIVE_ERRORS {
                         error_log!(
-                            "Too many consecutive errors on device '{}', stopping listener",
+                            "Too many consecutive errors on device '{}', giving up on this connection",
                             serial
                         );
                         active.store(false, Ordering::Relaxed);
+                        super::report_device_lost(&serial, &tx);
                     } else {
                         thread::sleep(ERROR_BACKOFF);
                     }

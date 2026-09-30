@@ -17,6 +17,15 @@ fn get_default_config_path() -> PathBuf {
 }
 
 /// Backend-specific configuration loader
+/// What resolving a template yields: its merged buttons, `on_tick` actions,
+/// lock flag and encoders, each absent unless some level in the chain set it.
+pub type ResolvedTemplate = (
+    HashMap<String, ButtonConfig>,
+    Option<Vec<Action>>,
+    Option<bool>,
+    Option<IndexMap<String, crate::pages::Encoder>>,
+);
+
 pub struct KeyDeckConfLoader;
 
 impl KeyDeckConfLoader {
@@ -26,15 +35,7 @@ impl KeyDeckConfLoader {
         template_name: &str,
         templates: &IndexMap<String, Page>,
         visited: &mut Vec<String>,
-    ) -> Result<
-        (
-            HashMap<String, ButtonConfig>,
-            Option<Vec<Action>>,
-            Option<bool>,
-            Option<IndexMap<String, crate::pages::Encoder>>,
-        ),
-        String,
-    > {
+    ) -> Result<ResolvedTemplate, String> {
         // Check for circular inheritance
         if visited.contains(&template_name.to_string()) {
             visited.push(template_name.to_string());

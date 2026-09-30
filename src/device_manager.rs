@@ -5,7 +5,7 @@ use crate::device_info::{ButtonImage, ButtonLayout, DeviceInfo};
 use crate::device_trait::{DeviceError, DeviceReader, KeydeckDevice};
 use crate::elgato_device::ElgatoDevice;
 use crate::mirajazz_device::MirajazzDevice;
-use crate::{error_log, info_log, verbose_log};
+use crate::{error_log, verbose_log};
 use elgato_streamdeck::{list_devices, new_hidapi};
 use image::DynamicImage;
 use std::path::Path;
@@ -240,7 +240,7 @@ pub struct DeviceManager {
 
 impl DeviceManager {
     pub fn new() -> Self {
-        let hidapi = Arc::new(new_hidapi_configured().ok().expect("Failed to create hidapi context"));
+        let hidapi = Arc::new(new_hidapi_configured().expect("Failed to create hidapi context"));
         let mut devices: Vec<Device> = vec![];
 
         // Priority-based device detection:
@@ -335,14 +335,43 @@ impl DeviceManager {
     /// This is used by the device listener to detect hotplug events.
     /// Note: For Mirajazz devices with force_serial enabled, this returns the USB serial.
     /// The actual serial transformation happens in MirajazzDevice::new().
-    pub fn enumerate_connected_devices() -> Vec<String> {
+    /// Lists connected devices as `(serial, connection_id)`.
+    ///
+    /// The serial alone does not identify a *connection*: after a replug the
+    /// serial is unchanged while the OS hands out fresh HID nodes, so a handle
+    /// opened on the old node is dead even though the device still enumerates.
+    /// The connection id is the sorted set of HID paths the serial currently
+    /// occupies, which changes exactly when the device is re-enumerated — that
+    /// is what lets the hotplug listener tell "still the same connection" from
+    /// "same device, new connection".
+    pub fn enumerate_connected_devices() -> Vec<(String, String)> {
         let hidapi = match new_hidapi_configured().ok() {
             Some(api) => Arc::new(api),
             None => return Vec::new(),
         };
 
-        let mut serials = Vec::new();
-        use std::collections::HashSet;
+        use std::collections::{BTreeSet, HashMap, HashSet};
+
+        // A device exposes several interfaces, each with its own node. Collect
+        // them all per serial so the id covers the whole device, and sort them
+        // (BTreeSet) so enumeration order cannot make a stable device look new.
+        let mut paths: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for device_info in hidapi.device_list() {
+            if let Some(serial) = device_info.serial_number() {
+                paths
+                    .entry(serial.to_string())
+                    .or_default()
+                    .insert(device_info.path().to_string_lossy().into_owned());
+            }
+        }
+        let connection_id = |serial: &str| {
+            paths
+                .get(serial)
+                .map(|p| p.iter().cloned().collect::<Vec<_>>().join("|"))
+                .unwrap_or_default()
+        };
+
+        let mut devices = Vec::new();
         let mut mirajazz_serials = HashSet::new();
 
         // Check all HID devices for Mirajazz support first
@@ -353,7 +382,7 @@ impl DeviceManager {
             if MirajazzDevice::is_supported(vid, pid) {
                 if let Some(serial) = device_info.serial_number() {
                     if mirajazz_serials.insert(serial.to_string()) {
-                        serials.push(serial.to_string());
+                        devices.push((serial.to_string(), connection_id(serial)));
                     }
                 }
             }
@@ -361,10 +390,11 @@ impl DeviceManager {
 
         // Add Elgato devices
         for (_, serial) in list_devices(&hidapi) {
-            serials.push(serial);
+            let id = connection_id(&serial);
+            devices.push((serial, id));
         }
 
-        serials
+        devices
     }
 
     pub fn list_devices(&mut self) {

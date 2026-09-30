@@ -5,18 +5,20 @@ use crate::context::{new_context_vars, ContextVars};
 use crate::device_manager::find_device_by_serial;
 use crate::event::DeviceEvent;
 use crate::konsole::KonsoleResolver;
-use crate::listener_device::listener_device;
+use crate::listener_device::{
+    forget_device, listener_device, new_known_devices,
+};
 use crate::listener_tick::listener_tick;
 use crate::platform;
 use crate::listener_time::TimeManager;
 use crate::lock::{cleanup_lock, ensure_lock};
-use crate::paged_device::PagedDevice;
+use crate::paged_device::{DaemonServices, DeviceConf, PagedDevice};
 use crate::pages::KeyDeckConfLoader;
 use crate::services::new_services_state;
 use crate::{detail_log, error_log, info_log, verbose_log};
 use indexmap::IndexMap;
 use keydeck::get_icon_dir;
-use keydeck_types::pages::{Button, Macro, Pages, ServiceConfig};
+use keydeck_types::pages::Pages;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -33,68 +35,49 @@ fn dispatch_wait_event(message: &DeviceEvent, devices: &HashMap<String, PagedDev
 
 /// Helper function to initialize a device with given configuration.
 /// Always creates the device, even if no config exists (device will be inactive until config is provided).
+/// The page set a serial is configured with: its own if present, otherwise the
+/// `default` group, otherwise an empty one so an unknown device still renders.
+fn pages_for(conf_pages: &IndexMap<String, Pages>, sn: &str) -> Arc<Pages> {
+    if let Some(page) = conf_pages.get(sn) {
+        verbose_log!("Found specific configuration for device {}", sn);
+        Arc::new(page.clone())
+    } else if let Some(default_page) = conf_pages.get("default") {
+        verbose_log!("Using default configuration for device {}", sn);
+        Arc::new(default_page.clone())
+    } else {
+        verbose_log!(
+            "No configuration found for device with serial number {}, initializing with empty config",
+            sn
+        );
+        Arc::new(Pages {
+            main_page: None,
+            restore_mode: keydeck_types::pages::FocusChangeRestorePolicy::Main,
+            press_effect: Default::default(),
+            pages: IndexMap::new(),
+        })
+    }
+}
+
 fn initialize_device(
     sn: &str,
-    conf_pages: &Arc<IndexMap<String, Pages>>,
-    conf_colors: &Arc<Option<IndexMap<String, String>>>,
-    conf_buttons: &Arc<Option<IndexMap<String, Button>>>,
-    conf_macros: &Arc<Option<IndexMap<String, Macro>>>,
-    conf_services: &Arc<Option<IndexMap<String, ServiceConfig>>>,
-    services_state: &crate::services::ServicesState,
-    services_active: &Arc<AtomicBool>,
-    context_vars: &ContextVars,
-    icon_dir: Option<&String>,
-    tx: &std::sync::mpsc::Sender<DeviceEvent>,
-    time_manager: &Arc<TimeManager>,
-    current_class: &str,
-    current_title: &str,
-    conf_brightness: u8,
-    conf_background_image: Option<String>,
+    conf: DeviceConf,
+    icon_dir: Option<String>,
+    services: &DaemonServices,
+    focus: (&str, &str),
     devices: &mut HashMap<String, PagedDevice>,
     initial_page: Option<String>,
 ) {
     if let Some(device) = find_device_by_serial(sn) {
         info_log!("Adding device {}", sn);
-        verbose_log!("Looking for configuration for device serial: '{}'", sn);
-        verbose_log!(
-            "Available page groups: {:?}",
-            conf_pages.keys().collect::<Vec<_>>()
-        );
 
-        let pages_arc = if let Some(page) = conf_pages.get(sn) {
-            verbose_log!("Found specific configuration for device {}", sn);
-            Arc::new(page.clone())
-        } else if let Some(default_page) = conf_pages.get("default") {
-            verbose_log!("Using default configuration for device {}", sn);
-            Arc::new(default_page.clone())
-        } else {
-            verbose_log!("No configuration found for device with serial number {}, initializing with empty config", sn);
-            // Create empty Pages configuration
-            Arc::new(Pages {
-                main_page: None,
-                restore_mode: keydeck_types::pages::FocusChangeRestorePolicy::Main,
-                press_effect: Default::default(),
-                pages: IndexMap::new(),
-            })
-        };
-
+        let (current_class, current_title) = focus;
         let new_device = PagedDevice::new(
-            pages_arc,
-            icon_dir.cloned(),
-            conf_colors.clone(),
-            conf_buttons.clone(),
-            conf_macros.clone(),
-            conf_services.clone(),
-            services_state.clone(),
-            services_active.clone(),
-            context_vars.clone(),
+            conf,
+            icon_dir,
+            services,
             Box::new(device),
             sn.to_string(),
-            tx,
-            time_manager.clone(),
             initial_page,
-            conf_brightness,
-            conf_background_image.clone(),
         );
         new_device.focus_changed(current_class, current_title, false);
         devices.insert(sn.to_string(), new_device);
@@ -125,7 +108,7 @@ pub fn start_server() {
 
     let (tx, rx) = std::sync::mpsc::channel::<DeviceEvent>();
     let still_active = Arc::new(AtomicBool::new(true));
-    let should_reset_devices = Arc::new(AtomicBool::new(false));
+    let known_devices = new_known_devices();
 
     // Create TimeManager for handling async wait timers
     let time_manager = Arc::new(TimeManager::new(tx.clone(), still_active.clone()));
@@ -137,6 +120,13 @@ pub fn start_server() {
     // External context variables (set via `keydeck --set`). Independent of the config
     // file, so it is created once and survives reloads.
     let context_vars: ContextVars = new_context_vars();
+
+    // Handed to every device and unaffected by reloads.
+    let daemon_services = DaemonServices {
+        event_tx: tx.clone(),
+        time_manager: time_manager.clone(),
+        context_vars: context_vars.clone(),
+    };
 
     // Konsole terminal-context resolver. Triggered on konsole focus/caption events;
     // publishes `terminal_app` like the kitty watcher. Idle (and
@@ -157,8 +147,8 @@ pub fn start_server() {
         pull_triggers.extend(konsole.as_pull_trigger());
     }
 
-    platform::spawn_sleep_listener(&tx, &still_active.clone(), &should_reset_devices);
-    listener_device(&tx, &still_active.clone(), &should_reset_devices);
+    platform::spawn_sleep_listener(&tx, &still_active.clone(), &known_devices);
+    listener_device(&tx, &still_active.clone(), &known_devices);
     platform::spawn_focus_listener(&tx, &still_active.clone());
     platform::spawn_control_listener(&tx, &still_active.clone());
     platform::spawn_context_listener(&tx, &still_active.clone());
@@ -171,7 +161,7 @@ pub fn start_server() {
     // thread directly.
     #[cfg(target_os = "macos")]
     let active_main = still_active.clone();
-    let mut event_loop = move || {
+    let event_loop = move || {
         let mut devices: HashMap<String, PagedDevice> = HashMap::new();
         // Track saved page states across reload events
         let mut saved_pages: HashMap<String, String> = HashMap::new();
@@ -253,7 +243,7 @@ pub fn start_server() {
                 let lower_class = class.to_lowercase();
                 for trigger in &pull_triggers {
                     if lower_class.contains(&trigger.pattern) {
-                        (trigger.on_focus)(&title);
+                        (trigger.on_focus)(title);
                     }
                 }
                 // Dispatch wait event first
@@ -309,30 +299,25 @@ pub fn start_server() {
                 if !devices.contains_key(sn) {
                     // Check if we have a saved page for this device (from reload)
                     let initial_page = saved_pages.remove(sn).clone();
-                    if initial_page.is_some() {
-                        verbose_log!(
-                            "Restoring device {} to page '{}'",
-                            sn,
-                            initial_page.as_ref().unwrap()
-                        );
+                    if let Some(page) = &initial_page {
+                        verbose_log!("Restoring device {} to page '{}'", sn, page);
                     }
                     initialize_device(
                         sn,
-                        &conf_pages,
-                        &conf_colors,
-                        &conf_buttons,
-                        &conf_macros,
-                        &conf_services,
-                        &services_state,
-                        &services_active,
-                        &context_vars,
-                        icon_dir.as_ref(),
-                        &tx,
-                        &time_manager,
-                        &current_class,
-                        &current_title,
-                        conf_brightness,
-                        conf_background_image.clone(),
+                        DeviceConf {
+                            pages: pages_for(&conf_pages, sn),
+                            colors: conf_colors.clone(),
+                            button_templates: conf_buttons.clone(),
+                            macros: conf_macros.clone(),
+                            services_config: conf_services.clone(),
+                            services_state: services_state.clone(),
+                            services_active: services_active.clone(),
+                            brightness: conf_brightness,
+                            background_image: conf_background_image.clone(),
+                        },
+                        icon_dir.clone(),
+                        &daemon_services,
+                        (&current_class, &current_title),
                         &mut devices,
                         initial_page,
                     );
@@ -342,6 +327,11 @@ pub fn start_server() {
                 // Dispatch wait event first
                 dispatch_wait_event(message, &devices);
                 // Then handle device removal
+                // Forget it here rather than at each reporting site: removals
+                // come from enumeration, from a reader that lost its handle, and
+                // from resume, and all of them mean the same thing — whatever we
+                // knew about this connection is void, rediscover it.
+                forget_device(&known_devices, sn);
                 if let Some(device) = devices.remove(sn) {
                     info_log!("Removing device {}", sn);
                     device.disable();
@@ -402,32 +392,17 @@ pub fn start_server() {
                 for (sn, device) in devices.iter_mut() {
                     verbose_log!("Reloading device {}", sn);
 
-                    // Get the Pages configuration for this device (by serial number or default)
-                    let pages_arc = if let Some(page) = conf_pages.get(sn) {
-                        Arc::new(page.clone())
-                    } else if let Some(default_page) = conf_pages.get("default") {
-                        Arc::new(default_page.clone())
-                    } else {
-                        verbose_log!("No configuration found for device with serial number {}, using empty config", sn);
-                        Arc::new(Pages {
-                            main_page: None,
-                            restore_mode: keydeck_types::pages::FocusChangeRestorePolicy::Main,
-                            press_effect: Default::default(),
-                            pages: IndexMap::new(),
-                        })
-                    };
-
-                    device.reload(
-                        pages_arc,
-                        conf_colors.clone(),
-                        conf_buttons.clone(),
-                        conf_macros.clone(),
-                        conf_services.clone(),
-                        services_state.clone(),
-                        services_active.clone(),
-                        conf_brightness,
-                        conf_background_image.clone(),
-                    );
+                    device.reload(DeviceConf {
+                        pages: pages_for(&conf_pages, sn),
+                        colors: conf_colors.clone(),
+                        button_templates: conf_buttons.clone(),
+                        macros: conf_macros.clone(),
+                        services_config: conf_services.clone(),
+                        services_state: services_state.clone(),
+                        services_active: services_active.clone(),
+                        brightness: conf_brightness,
+                        background_image: conf_background_image.clone(),
+                    });
                 }
 
                 info_log!("Configuration reloaded successfully");

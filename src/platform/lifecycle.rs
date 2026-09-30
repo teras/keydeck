@@ -209,8 +209,7 @@ mod imp {
     fn run_ok(code: io::Result<i32>) -> io::Result<()> {
         match code? {
             0 => Ok(()),
-            c => Err(io::Error::new(
-                io::ErrorKind::Other,
+            c => Err(io::Error::other(
                 format!("systemctl step failed with code {c}"),
             )),
         }

@@ -105,9 +105,9 @@ mod linux_glue {
     pub fn spawn_sleep_listener(
         tx: &Sender<DeviceEvent>,
         active: &Arc<AtomicBool>,
-        should_reset: &Arc<AtomicBool>,
+        known: &crate::listener_device::KnownDevices,
     ) {
-        crate::listener_sleep::listener_sleep(tx, active, should_reset);
+        crate::listener_sleep::listener_sleep(tx, active, known);
     }
 
     /// Reload (SIGHUP) + exit (SIGINT/SIGTERM) signalling.

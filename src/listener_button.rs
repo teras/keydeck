@@ -18,6 +18,23 @@ use crate::event::{send, DeviceEvent};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+/// Reports a device the reader can no longer read from.
+///
+/// A reader that just gives up leaves the daemon believing the device is fine:
+/// it keeps the now-dead handle, keeps rendering into it, and — because the
+/// serial still enumerates — the hotplug listener sees nothing wrong and never
+/// reopens it. Input is silently dead until the device is physically replugged.
+/// Announcing the loss lets the event loop tear this one device down and lets
+/// enumeration bring it back, leaving other devices untouched.
+pub(crate) fn report_device_lost(serial: &str, tx: &Sender<DeviceEvent>) {
+    send(
+        tx,
+        DeviceEvent::RemovedDevice {
+            sn: serial.to_string(),
+        },
+    );
+}
+
 pub(crate) const MAX_CONSECUTIVE_ERRORS: u32 = 3;
 pub(crate) const ERROR_BACKOFF: Duration = Duration::from_secs(1);
 

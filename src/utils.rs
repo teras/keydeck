@@ -11,8 +11,8 @@ macro_rules! timestamp {
 #[macro_export]
 macro_rules! verbose_log {
     ($($arg:tt)*) => {
-        if crate::VERBOSITY.load(std::sync::atomic::Ordering::Relaxed) >= 2 {
-            println!("[{}] {}", crate::timestamp!(), format!($($arg)*));
+        if $crate::VERBOSITY.load(std::sync::atomic::Ordering::Relaxed) >= 2 {
+            println!("[{}] {}", $crate::timestamp!(), format!($($arg)*));
         }
     };
 }
@@ -20,8 +20,8 @@ macro_rules! verbose_log {
 #[macro_export]
 macro_rules! detail_log {
     ($($arg:tt)*) => {
-        if crate::VERBOSITY.load(std::sync::atomic::Ordering::Relaxed) >= 1 {
-            println!("[{}] {}", crate::timestamp!(), format!($($arg)*));
+        if $crate::VERBOSITY.load(std::sync::atomic::Ordering::Relaxed) >= 1 {
+            println!("[{}] {}", $crate::timestamp!(), format!($($arg)*));
         }
     };
 }
@@ -29,20 +29,20 @@ macro_rules! detail_log {
 #[macro_export]
 macro_rules! error_log {
     ($($arg:tt)*) => {
-        eprintln!("[{}] ERROR: {}", crate::timestamp!(), format!($($arg)*))
+        eprintln!("[{}] ERROR: {}", $crate::timestamp!(), format!($($arg)*))
     };
 }
 
 #[macro_export]
 macro_rules! warn_log {
     ($($arg:tt)*) => {
-        eprintln!("[{}] WARNING: {}", crate::timestamp!(), format!($($arg)*))
+        eprintln!("[{}] WARNING: {}", $crate::timestamp!(), format!($($arg)*))
     };
 }
 
 #[macro_export]
 macro_rules! info_log {
     ($($arg:tt)*) => {
-        println!("[{}] {}", crate::timestamp!(), format!($($arg)*))
+        println!("[{}] {}", $crate::timestamp!(), format!($($arg)*))
     };
 }

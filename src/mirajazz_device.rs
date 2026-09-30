@@ -616,7 +616,7 @@ impl DeviceReader for MirajazzDeviceReader {
         // Map button indices from device native order to opendeck logical order
         let keydeck_updates: Vec<DeviceStateUpdate> = updates
             .iter()
-            .filter_map(|update| {
+            .map(|update| {
                 use mirajazz_json::state::DeviceStateUpdate as MirajazzUpdate;
                 match update {
                     MirajazzUpdate::ButtonDown(device_idx) => {
@@ -626,7 +626,7 @@ impl DeviceReader for MirajazzDeviceReader {
                             device_idx,
                             opendeck_idx
                         );
-                        Some(DeviceStateUpdate::ButtonDown(opendeck_idx))
+                        DeviceStateUpdate::ButtonDown(opendeck_idx)
                     }
                     MirajazzUpdate::ButtonUp(device_idx) => {
                         let opendeck_idx = self.device_def.device_to_opendeck_button(*device_idx);
@@ -635,15 +635,15 @@ impl DeviceReader for MirajazzDeviceReader {
                             device_idx,
                             opendeck_idx
                         );
-                        Some(DeviceStateUpdate::ButtonUp(opendeck_idx))
+                        DeviceStateUpdate::ButtonUp(opendeck_idx)
                     }
-                    MirajazzUpdate::EncoderDown(idx) => Some(DeviceStateUpdate::EncoderDown(*idx)),
-                    MirajazzUpdate::EncoderUp(idx) => Some(DeviceStateUpdate::EncoderUp(*idx)),
+                    MirajazzUpdate::EncoderDown(idx) => DeviceStateUpdate::EncoderDown(*idx),
+                    MirajazzUpdate::EncoderUp(idx) => DeviceStateUpdate::EncoderUp(*idx),
                     MirajazzUpdate::EncoderTwist(encoder, ticks) => {
-                        Some(DeviceStateUpdate::EncoderTwist {
+                        DeviceStateUpdate::EncoderTwist {
                             encoder: *encoder,
                             ticks: *ticks,
-                        })
+                        }
                     }
                 }
             })

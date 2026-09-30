@@ -28,8 +28,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_POLL: Duration = Duration::from_secs(1);
 
 /// Spawns the input-reading loop. Opens its own handle on the device.
-pub fn button_listener(sn: &String, tx: &Sender<DeviceEvent>, active: &Arc<AtomicBool>) {
-    let serial = sn.clone();
+pub fn button_listener(sn: &str, tx: &Sender<DeviceEvent>, active: &Arc<AtomicBool>) {
+    let serial = sn.to_string();
     let active = active.clone();
     let tx = tx.clone();
     thread::spawn(move || {
@@ -66,10 +66,11 @@ pub fn button_listener(sn: &String, tx: &Sender<DeviceEvent>, active: &Arc<Atomi
                         );
                         if consecutive_errors >= MAX_CONSECUTIVE_ERRORS {
                             error_log!(
-                                "Too many consecutive errors on device '{}', stopping listener",
+                                "Too many consecutive errors on device '{}', giving up on this connection",
                                 serial
                             );
                             active.store(false, Ordering::Relaxed);
+                            super::report_device_lost(&serial, &tx);
                         } else {
                             thread::sleep(ERROR_BACKOFF);
                         }
