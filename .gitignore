@@ -4,4 +4,3 @@ packages/**
 /dist/
 keydeck-types/target
 .basil/
-.mailbox/
