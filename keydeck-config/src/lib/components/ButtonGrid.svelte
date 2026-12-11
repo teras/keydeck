@@ -87,6 +87,12 @@
   // Global keyboard event listeners for Alt key (toggles Edit/Navigate mode)
   $effect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // While typing, Alt belongs to the keyboard (e.g. Alt+Shift layout switch):
+      // toggling here would deselect the button and destroy the focused field.
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select'))) {
+        return;
+      }
       if (event.key === 'Alt' && !isAltPressed) {
         isAltPressed = true;
         // Toggle mode when Alt is pressed
