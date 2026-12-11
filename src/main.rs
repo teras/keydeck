@@ -105,6 +105,12 @@ fn main() {
     });
     VERBOSITY.store(verbosity, std::sync::atomic::Ordering::Relaxed);
 
+    // Before any thread exists: a daemon that started ahead of the compositor
+    // has no display variables, which would leave keyboard injection and the
+    // focus listener blind for the rest of its life.
+    #[cfg(target_os = "linux")]
+    crate::session::adopt_graphical_env();
+
     // Initialize device registry: extract embedded JSON files and get search paths
     let device_paths = match initialize_device_registry() {
         Ok(paths) => paths,

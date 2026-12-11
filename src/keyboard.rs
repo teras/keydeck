@@ -4,8 +4,10 @@
 use crate::keyboard_wayland::WaylandKeyboardSession;
 use crate::platform::process_escape_sequences;
 use crate::session::{detect_session_type, SessionType};
+use crate::{info_log, warn_log};
+use std::env;
 use std::str::FromStr;
-use std::sync::LazyLock;
+use std::sync::Mutex;
 use std::{thread, time::Duration};
 use strum::{Display, EnumString};
 use x11rb::protocol::xproto::{GetKeyboardMappingReply, Keycode, Keysym};
@@ -35,37 +37,98 @@ enum KeyboardBackend {
     Wayland(WaylandKeyboardSession),
 }
 
-static KEYBOARD: LazyLock<KeyboardBackend> = LazyLock::new(|| {
-    match detect_session_type() {
-        SessionType::X11 => KeyboardBackend::X11,
-        SessionType::Wayland => match WaylandKeyboardSession::new() {
+/// The backend in use, chosen on first keystroke. Held in a `Mutex<Option<_>>`
+/// rather than a `LazyLock` so that a choice is never permanent: a portal
+/// session can be revoked and an X server can go away, and in both cases the
+/// next keystroke should pick a backend again instead of failing forever. The
+/// lock also serialises key delivery, which is what we want anyway — two
+/// devices typing into the same session at once would interleave keystrokes.
+static KEYBOARD: Mutex<Option<KeyboardBackend>> = Mutex::new(None);
+
+/// Whether an X display is reachable at all. Without `DISPLAY` the X11 backend
+/// can only fail, so there is no point in falling back to it.
+fn x11_available() -> bool {
+    env::var_os("DISPLAY").is_some()
+}
+
+fn select_backend() -> Result<KeyboardBackend, String> {
+    if detect_session_type() == SessionType::Wayland {
+        match WaylandKeyboardSession::new() {
             Ok(session) => {
-                eprintln!("Using Wayland RemoteDesktop portal for keyboard input");
-                KeyboardBackend::Wayland(session)
+                info_log!("Using Wayland RemoteDesktop portal for keyboard input");
+                return Ok(KeyboardBackend::Wayland(session));
             }
+            Err(e) if x11_available() => warn_log!(
+                "Wayland RemoteDesktop portal unavailable ({}), falling back to X11/XWayland - \
+                 native Wayland windows will not receive keys",
+                e
+            ),
             Err(e) => {
-                eprintln!(
-                    "Failed to create Wayland keyboard session: {}, falling back to X11/XWayland",
+                return Err(format!(
+                    "Wayland RemoteDesktop portal unavailable and no X display to fall back to: {}",
                     e
-                );
-                KeyboardBackend::X11
+                ))
             }
-        },
+        }
+    } else if !x11_available() {
+        return Err(
+            "No keyboard backend: the session looks like X11 but DISPLAY is not set".to_string(),
+        );
     }
-});
+    info_log!("Using X11 XTest for keyboard input");
+    Ok(KeyboardBackend::X11)
+}
+
+/// Runs `action` on the active backend, selecting one on first use.
+///
+/// A failure discards the backend so the next call selects again, and a failed
+/// Wayland portal is retried through X11 right away: the portal session is the
+/// fragile part (it dies when the user revokes the Remote Control grant, or
+/// when xdg-desktop-portal restarts), while XWayland is nearly always there as
+/// a degraded path.
+fn with_backend(action: impl Fn(&KeyboardBackend) -> Result<(), String>) -> Result<(), String> {
+    let mut backend = KEYBOARD
+        .lock()
+        .map_err(|e| format!("Keyboard backend lock poisoned: {}", e))?;
+    if backend.is_none() {
+        *backend = Some(select_backend()?);
+    }
+
+    let active = backend.as_ref().expect("backend selected above");
+    let was_wayland = matches!(active, KeyboardBackend::Wayland(_));
+    let error = match action(active) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+
+    *backend = None;
+    if !was_wayland || !x11_available() {
+        return Err(error);
+    }
+
+    warn_log!(
+        "Wayland keyboard input failed ({}), retrying through X11/XWayland",
+        error
+    );
+    let result = action(&KeyboardBackend::X11);
+    if result.is_ok() {
+        *backend = Some(KeyboardBackend::X11);
+    }
+    result
+}
 
 pub fn send_key_combination(combination: &str) -> Result<(), String> {
-    match &*KEYBOARD {
+    with_backend(|backend| match backend {
         KeyboardBackend::X11 => send_key_combination_x11(combination),
         KeyboardBackend::Wayland(session) => session.send_key_combination(combination),
-    }
+    })
 }
 
 pub fn send_string(text: &str) -> Result<(), String> {
-    match &*KEYBOARD {
+    with_backend(|backend| match backend {
         KeyboardBackend::X11 => send_string_x11(text),
         KeyboardBackend::Wayland(session) => session.send_string(text),
-    }
+    })
 }
 
 // --- X11 backend ---

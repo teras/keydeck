@@ -148,10 +148,17 @@ mod imp {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        // Bound to graphical-session.target rather than default.target: the
+        // daemon needs the compositor's environment (XDG_SESSION_TYPE,
+        // WAYLAND_DISPLAY, DISPLAY, XAUTHORITY), and that only lands in the
+        // user manager once the session has imported it. Started from
+        // default.target the daemon wins that race and ends up with no way to
+        // inject keys. `PartOf` also stops it when the session goes away.
         let unit = format!(
             "[Unit]\n\
              Description=KeyDeck Daemon\n\
              After=graphical-session.target\n\
+             PartOf=graphical-session.target\n\
              \n\
              [Service]\n\
              Type=simple\n\
@@ -160,12 +167,14 @@ mod imp {
              RestartSec=5\n\
              \n\
              [Install]\n\
-             WantedBy=default.target\n",
+             WantedBy=graphical-session.target\n",
         );
         fs::write(&path, unit)?;
         run_ok(systemctl(&["daemon-reload"]))?;
         // enable (autostart at login) but do NOT start now — `start` is separate.
-        let code = systemctl(&["enable", UNIT])?;
+        // `reenable` rather than `enable`, so that an install over a unit with a
+        // different [Install] section drops the stale symlink too.
+        let code = systemctl(&["reenable", UNIT])?;
         println!("Autostart installed: {}", path.display());
         Ok(code)
     }
