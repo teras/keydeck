@@ -731,12 +731,16 @@ impl PagedDevice {
                             );
                         }
                     } else {
-                        // Asynchronous: fire and forget (original behavior)
-                        std::process::Command::new(shell)
+                        // Asynchronous: fire and forget, but reap the child in a
+                        // background thread so finished commands don't linger as zombies.
+                        let mut child = std::process::Command::new(shell)
                             .arg(flag)
                             .arg(&exec)
                             .spawn()
                             .map_err(|e| format!("Failed to execute command '{}': {}", exec, e))?;
+                        std::thread::spawn(move || {
+                            let _ = child.wait();
+                        });
                     }
                 }
                 Action::Set { set } => {
