@@ -74,6 +74,8 @@ fn get_emoji_font_name(font_system: &FontSystem) -> &'static str {
 /// Check if a character is an emoji
 fn is_emoji(c: char) -> bool {
     matches!(c as u32,
+        0x1F000..=0x1F0FF | // Tiles, cards
+        0x1FA70..=0x1FAFF | // The newest ones
         0x1F300..=0x1F9FF | // Misc Symbols and Pictographs, Emoticons, etc.
         0x2600..=0x26FF |   // Misc symbols
         0x2700..=0x27BF |   // Dingbats
@@ -92,7 +94,7 @@ fn build_rich_text_spans<'a>(text: &'a str, font_system: &FontSystem) -> Vec<(&'
     let mut emoji_start = 0;
 
     for (i, c) in text.char_indices() {
-        let is_emoji_char = is_emoji(c);
+        let is_emoji_char = is_emoji(c) || (in_emoji && c == '\u{200D}'); // what joins several into one is one of them
 
         if is_emoji_char && !in_emoji {
             if i > current_start {
@@ -231,6 +233,11 @@ pub fn render_text_on_canvas(
 ) {
     FONT_SYSTEM.with(|fs| {
         let mut font_system = fs.borrow_mut();
+        // a bare system: a text cannot be drawn with no font at all, and that is no reason to end
+        if font_system.db().faces().next().is_none() {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            return SAID.call_once(|| error_log!("No font is installed: the buttons have no text"));
+        }
         render_text_on_canvas_internal(
             canvas,
             text,
@@ -297,13 +304,13 @@ fn render_text_on_canvas_internal(
                 let src = line_canvas.get_pixel(x, y);
                 let dst = canvas.get_pixel_mut(x, dst_y);
 
-                // Alpha blend
-                let alpha = src[3] as f32 / 255.0;
-                let inv_alpha = 1.0 - alpha;
-                dst[0] = (src[0] as f32 * alpha + dst[0] as f32 * inv_alpha) as u8;
-                dst[1] = (src[1] as f32 * alpha + dst[1] as f32 * inv_alpha) as u8;
-                dst[2] = (src[2] as f32 * alpha + dst[2] as f32 * inv_alpha) as u8;
-                dst[3] = (src[3] as f32 + dst[3] as f32 * inv_alpha) as u8;
+                // the line was drawn on nothing, so its colours have their alpha in them already; the button's have not
+                let under = dst[3] as f32 / 255.0 * (1.0 - src[3] as f32 / 255.0);
+                let all = src[3] as f32 / 255.0 + under;
+                if all > 0.0 {
+                    for c in 0..3 { dst[c] = ((src[c] as f32 + dst[c] as f32 * under) / all + 0.5).min(255.0) as u8; }
+                    dst[3] = (all * 255.0 + 0.5) as u8;
+                }
             }
         }
 
@@ -416,10 +423,28 @@ fn draw_glyph(canvas: &mut RgbaImage, x: i32, y: i32, w: u32, h: u32, color: Col
             let alpha = color.a() as f32 / 255.0;
             let inv_alpha = 1.0 - alpha;
 
-            pixel[0] = (color.r() as f32 * alpha + pixel[0] as f32 * inv_alpha) as u8;
-            pixel[1] = (color.g() as f32 * alpha + pixel[1] as f32 * inv_alpha) as u8;
-            pixel[2] = (color.b() as f32 * alpha + pixel[2] as f32 * inv_alpha) as u8;
-            pixel[3] = (color.a() as f32 + pixel[3] as f32 * inv_alpha) as u8;
+            pixel[0] = (color.r() as f32 * alpha + pixel[0] as f32 * inv_alpha + 0.5) as u8;
+            pixel[1] = (color.g() as f32 * alpha + pixel[1] as f32 * inv_alpha + 0.5) as u8;
+            pixel[2] = (color.b() as f32 * alpha + pixel[2] as f32 * inv_alpha + 0.5) as u8;
+            pixel[3] = (color.a() as f32 + pixel[3] as f32 * inv_alpha + 0.5) as u8;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn white_on_white_is_white() {
+        let mut c = RgbaImage::from_pixel(72, 72, Rgba([255, 255, 255, 255]));
+        render_text_on_canvas(&mut c, "ABC", None, Some(Rgba([255, 255, 255, 255])), None);
+        assert!(c.pixels().all(|p| p.0.iter().all(|v| *v >= 254)), "{:?}", c.pixels().map(|p| p[0]).min());
+    }
+
+    #[test]
+    fn joined_emoji_are_one() {
+        let f = FontSystem::new();
+        assert_eq!(build_rich_text_spans("a\u{1F468}\u{200D}\u{1F469}b\u{1FAE0}", &f).iter().map(|s| s.0).collect::<Vec<_>>(), ["a", "\u{1F468}\u{200D}\u{1F469}", "b", "\u{1FAE0}"]);
     }
 }

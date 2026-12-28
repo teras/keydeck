@@ -10,7 +10,7 @@ use std::collections::HashMap;
 pub struct Macro {
     /// Optional default parameter values for the macro.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub params: Option<HashMap<String, String>>,
+    pub params: Option<IndexMap<String, String>>,
 
     /// Actions to execute when the macro is called. Stored as raw YAML value
     /// to allow parameter substitution before parsing into Action types.
@@ -26,7 +26,7 @@ pub struct MacroCall {
     /// Parameters to pass to the macro. Merged with macro's default params.
     /// All fields except "macro" are treated as parameters.
     #[serde(flatten)]
-    pub params: HashMap<String, String>,
+    pub params: IndexMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,7 +277,7 @@ impl Default for KeyDeckConf {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum FocusChangeRestorePolicy {
     /// Keeps the current page when changing focus between configurations.
@@ -413,8 +413,32 @@ pub struct Page {
 
     /// Map of button configurations for this page, referenced by button index in the form
     /// of "button#", where "#" is the button index starting from 1.
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "in_order")]
     pub buttons: HashMap<String, ButtonConfig>,
+}
+
+/// Writes a page's buttons by their number, so that a file saved again without changes stays the same.
+fn in_order<S: Serializer>(buttons: &HashMap<String, ButtonConfig>, s: S) -> Result<S::Ok, S::Error> {
+    let mut v: Vec<_> = buttons.iter().collect();
+    v.sort_by_key(|(k, _)| (k.len(), *k));
+    s.collect_map(v)
+}
+
+impl Page {
+    pub fn empty() -> Page {
+        Page { window_name: None, when: None, lock: None, inherits: None, on_tick: None, encoders: None, buttons: HashMap::new() }
+    }
+}
+
+impl Pages {
+    pub fn with_main_page() -> Pages {
+        Pages {
+            main_page: None,
+            restore_mode: default_restore_mode(),
+            press_effect: PressEffectConfig::default(),
+            pages: [("Main".to_string(), Page::empty())].into(),
+        }
+    }
 }
 
 /// Configuration for a rotary encoder (knob).
@@ -571,6 +595,7 @@ pub enum ColorMapEntry {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "snake_case")]
+#[derive(Copy, PartialEq, Eq)]
 pub enum GraphicType {
     Gauge,
     Bar,
@@ -579,6 +604,7 @@ pub enum GraphicType {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "snake_case")]
+#[derive(Copy, PartialEq, Eq)]
 pub enum Direction {
     LeftToRight,
     RightToLeft,

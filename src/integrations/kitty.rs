@@ -13,7 +13,6 @@
 //!
 //! Uninstall reverses exactly those. Everything is idempotent.
 
-use crate::{error_log, info_log};
 use std::fs;
 use std::path::PathBuf;
 
@@ -36,7 +35,7 @@ const MARKER_LINES: &[&str] = &[
 /// Path where the watcher script is installed (in keydeck's own config dir, so it
 /// is versioned with the binary rather than copied into kitty's dir).
 fn watcher_path() -> PathBuf {
-    keydeck::get_config_dir().join(WATCHER_NAME)
+    crate::get_config_dir().join(WATCHER_NAME)
 }
 
 /// kitty's config directory: `$KITTY_CONFIG_DIRECTORY`, else `<XDG_CONFIG>/kitty`.
@@ -47,7 +46,7 @@ fn kitty_config_dir() -> PathBuf {
         }
     }
     // get_config_dir() is `<XDG_CONFIG>/keydeck`; its parent is `<XDG_CONFIG>`.
-    let base = keydeck::get_config_dir()
+    let base = crate::get_config_dir()
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from(".config"));
@@ -150,6 +149,10 @@ fn uninstall() -> i32 {
     }
 }
 
+pub fn is_installed() -> bool { watcher_path().exists() && fragment_path().exists() && include_present().unwrap_or(false) }
+
+pub fn set(on: bool) -> Result<(), String> { if (if on { install() } else { uninstall() }) == 0 { Ok(()) } else { Err("It did not work: see the log".into()) } }
+
 /// Prints `{"script":b,"registered":b,"installed":b}` and returns 0 if fully
 /// installed, 1 otherwise — mirroring `--daemon status`, so the config UI can
 /// render not-installed / installed / partial states.
@@ -219,7 +222,7 @@ fn ensure_include() -> std::io::Result<()> {
     }
     body.push_str(INCLUDE_LINE);
     body.push('\n');
-    fs::write(&conf, body)
+    crate::utils::replace(&conf, body.as_bytes())
 }
 
 fn remove_include() -> std::io::Result<()> {
@@ -239,7 +242,7 @@ fn remove_include() -> std::io::Result<()> {
     if !out.is_empty() {
         out.push('\n');
     }
-    fs::write(&conf, out)
+    crate::utils::replace(&conf, out.as_bytes())
 }
 
 // --- small helpers ----------------------------------------------------------

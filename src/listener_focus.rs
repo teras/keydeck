@@ -2,7 +2,6 @@
 // Copyright (C) 2025 Panayotis Katsaloulis
 
 use crate::event::{send, DeviceEvent};
-use crate::{error_log, verbose_log};
 use std::error::Error;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;

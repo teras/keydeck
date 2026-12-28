@@ -126,7 +126,7 @@ def _deepest_app(group_pid) -> str:
 def _is_git_repo(cwd: str) -> bool:
     path = cwd
     while path and path != "/":
-        if os.path.isdir(os.path.join(path, ".git")):
+        if os.path.exists(os.path.join(path, ".git")):
             return True
         path = os.path.dirname(path)
     return False

@@ -9,21 +9,64 @@
 //! ```text
 //! setvar <key> <value>
 //! clearvar <key>
+//! watch
 //! ```
 //!
-//! and is turned into a [`DeviceEvent::SetContextVar`], exactly as `listener_focus`
+//! `watch` is of the configuration's window, which shows the buttons as they are: it is answered with the values (`Values`, JSON
+//! on a line), now and whenever one of them changes. The others are turned
+//! into a [`DeviceEvent::SetContextVar`], exactly as `listener_focus`
 //! injects `FocusChanges`. The `keydeck --set key=value` CLI is the thin client that
 //! writes these lines, so external watchers never need to know the protocol.
 
+use crate::context::{ContextVars, Values};
 use crate::event::{send, DeviceEvent};
-use crate::{error_log, verbose_log};
+use crate::services::ServicesState;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::Duration;
+
+/// Where the values are now: a reload puts other services in.
+static SOURCE: Mutex<Option<(ServicesState, ContextVars)>> = Mutex::new(None);
+static CHANGES: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+
+pub fn values_are_in(services: &ServicesState, variables: &ContextVars) {
+    *SOURCE.lock().unwrap() = Some((services.clone(), variables.clone()));
+    value_changed();
+}
+pub fn value_changed() {
+    *CHANGES.0.lock().unwrap() += 1;
+    CHANGES.1.notify_all();
+}
+fn values() -> Values {
+    let Some((services, variables)) = SOURCE.lock().unwrap().clone() else { return Values::default() };
+    let services = services.read().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let variables = variables.read().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    Values { services, variables }
+}
+
+/// Tells the values until the other side is gone.
+fn watch(mut out: UnixStream) {
+    let mut last = None;
+    loop {
+        let seen = *CHANGES.0.lock().unwrap();
+        let now = values();
+        if last.as_ref() != Some(&now) {
+            let Ok(line) = serde_json::to_string(&now) else { return };
+            if writeln!(out, "{line}").is_err() { return; }
+            last = Some(now);
+        }
+        thread::sleep(Duration::from_millis(50)); // many changes at once are one line
+        let changes = CHANGES.0.lock().unwrap();
+        let waited = CHANGES.1.wait_timeout_while(changes, Duration::from_secs(20), |n| *n == seen).unwrap().1;
+        // an empty line, only to know whether anybody listens
+        if waited.timed_out() && writeln!(out).is_err() { return; }
+    }
+}
 
 /// Path of the control socket: `$XDG_RUNTIME_DIR/keydeck.sock`, or a per-user name
 /// in the system temp dir when `XDG_RUNTIME_DIR` is unset.
@@ -63,13 +106,18 @@ pub fn spawn_context_listener(tx: &Sender<DeviceEvent>, active: &Arc<AtomicBool>
             }
             match stream {
                 Ok(stream) => {
-                    let reader = BufReader::new(stream);
-                    for line in reader.lines() {
-                        match line {
-                            Ok(line) => handle_line(&tx, &line),
-                            Err(_) => break,
+                    // one that stays must not keep the others waiting
+                    let tx = tx.clone();
+                    thread::spawn(move || {
+                        let Ok(out) = stream.try_clone() else { return };
+                        for line in BufReader::new(stream).lines() {
+                            match line {
+                                Ok(line) if line.trim() == "watch" => return watch(out),
+                                Ok(line) => handle_line(&tx, &line),
+                                Err(_) => break,
+                            }
                         }
-                    }
+                    });
                 }
                 Err(e) => error_log!("Control socket accept error: {}", e),
             }

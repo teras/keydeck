@@ -4,7 +4,6 @@
 use crate::keyboard_wayland::WaylandKeyboardSession;
 use crate::platform::process_escape_sequences;
 use crate::session::{detect_session_type, SessionType};
-use crate::{info_log, warn_log};
 use std::env;
 use std::str::FromStr;
 use std::sync::Mutex;
@@ -117,7 +116,36 @@ fn with_backend(action: impl Fn(&KeyboardBackend) -> Result<(), String>) -> Resu
     result
 }
 
+/// The keys of a combination, the ones that a sign needs (Shift for "?") before it. A letter is its key, whatever its case.
+pub(crate) fn parts<K: PartialEq + Copy>(combination: &str, shifts: &[K], sign: impl Fn(char) -> Result<(K, bool), String>, name: impl Fn(&str) -> Result<K, String>) -> Result<Vec<K>, String> {
+    let mut keys = Vec::new();
+    for part in combination.split('+') {
+        let mut chars = part.chars();
+        match (chars.next(), chars.next()) {
+            (None, _) => return Err("Empty key part in key combination".to_string()),
+            (Some(c), None) => {
+                let (key, shift) = sign(c)?;
+                if shift && !c.is_alphabetic() && !keys.iter().any(|k| shifts.contains(k)) { keys.push(shifts[0]); }
+                keys.push(key);
+            }
+            _ => keys.push(name(&part.to_lowercase())?),
+        }
+    }
+    Ok(keys)
+}
+fn keysyms(combination: &str) -> Result<Vec<Keysym>, String> {
+    parts(combination, &[Keys::LShift as u32, Keys::RShift as u32], keysym_for_char, |n| Keys::from_str(n).map(|k| k as u32).map_err(|_| format!("Unknown key '{n}'")))
+}
+
+/// Whether it is written right, for every backend.
+pub fn check_key_combination(combination: &str) -> Result<(), String> {
+    keysyms(combination)?;
+    crate::keyboard_wayland::keycodes(combination).map(|_| ())
+}
+
 pub fn send_key_combination(combination: &str) -> Result<(), String> {
+    // what is written wrong is no fault of the backend, which would be given up for another
+    check_key_combination(combination)?;
     with_backend(|backend| match backend {
         KeyboardBackend::X11 => send_key_combination_x11(combination),
         KeyboardBackend::Wayland(session) => session.send_key_combination(combination),
@@ -329,20 +357,7 @@ fn press_key_combination(
     keyboard_mapping: &GetKeyboardMappingReply,
     min_keycode: Keycode,
 ) -> Result<(), String> {
-    let parts: Vec<&str> = combo.split('+').collect();
-    let mut keycodes: Vec<u8> = Vec::new();
-    for part in parts {
-        if part.is_empty() {
-            return Err("Empty key part in key combination".to_string());
-        }
-        let keysym = if part.len() == 1 {
-            let (keysym, _) = keysym_for_char(part.chars().next().unwrap())?;
-            keysym
-        } else {
-            Keys::from_str(&part.to_lowercase()).map_err(|e| e.to_string())? as u32
-        };
-        keycodes.push(keysym_to_keycode(keysym, keyboard_mapping, min_keycode)?);
-    }
+    let keycodes = keysyms(combo)?.into_iter().map(|k| keysym_to_keycode(k, keyboard_mapping, min_keycode)).collect::<Result<Vec<u8>, String>>()?;
 
     for keycode in &keycodes {
         send_key_event(keycode, conn, KEY_PRESS)?;
@@ -376,8 +391,6 @@ fn send_key_combination_x11(combination: &str) -> Result<(), String> {
     let keysym_mapping = keyboard_mapping.reply().map_err(|e| e.to_string())?;
 
     press_key_combination(combination, &conn, &keysym_mapping, min_keycode)
-        .unwrap_or_else(|e| eprintln!("{}", e));
-    Ok(())
 }
 
 pub(crate) fn keysym_for_control_char(ch: char) -> Option<Keysym> {
@@ -475,4 +488,20 @@ fn send_string_x11(text: &str) -> Result<(), String> {
     let _ = conn.sync();
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combinations() {
+        assert_eq!(keysyms("Ctrl+T").unwrap(), [Keys::LCtrl as u32, 't' as u32], "a letter without Shift");
+        assert_eq!(keysyms("?").unwrap(), [Keys::LShift as u32, '/' as u32]);
+        assert_eq!(keysyms("RShift+?").unwrap(), [Keys::RShift as u32, '/' as u32], "once");
+        assert_eq!(crate::keyboard_wayland::keycodes("Ctrl+?").unwrap(), [29, 42, 53]);
+        assert!(keysyms("Ctrl+Nokey").is_err() && keysyms("Ctrl+").is_err() && crate::keyboard_wayland::keycodes("Ctrl+Nokey").is_err());
+        // each name is known to both
+        for n in ["altgr", "ralt", "super", "f12", "printscreen", "playpause", "micmute", "eject", "pageup", "menu"] { keysyms(n).unwrap(); crate::keyboard_wayland::keycodes(n).unwrap(); }
+    }
 }

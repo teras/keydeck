@@ -1,0 +1,105 @@
+# KeyDeck's packages, for Linux, Windows and macOS. A tag v1.2.3 makes a prerelease; run by hand, only the packages.
+name: KeyDeck release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then echo "version=${GITHUB_REF_NAME#v}"; else echo "version=dev"; fi >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: Rust/keydeck }
+      - uses: actions/checkout@v4
+        with: { repository: teras/ialos, path: C++/ialos }
+      - run: Rust/keydeck/build.sh app
+      - run: cd Rust/keydeck && zip -j "keydeck-${{ needs.meta.outputs.version }}-linux.zip" dist/keydeck dist/keydeck-config packaging/keydeck.desktop assets/keydeck-icon.svg
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: Rust/keydeck/keydeck-*-linux.zip, if-no-files-found: error }
+
+  windows:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: Rust/keydeck }
+      - uses: actions/checkout@v4
+        with: { repository: teras/ialos, path: C++/ialos }
+      - run: Rust/keydeck/build.sh windows
+      - run: cd Rust/keydeck && zip -j "keydeck-${{ needs.meta.outputs.version }}-windows.zip" dist/keydeck.exe dist/keydeck-config.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: Rust/keydeck/keydeck-*-windows.zip, if-no-files-found: error }
+
+  macos:
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: Rust/keydeck }
+      - uses: actions/checkout@v4
+        with: { repository: teras/ialos, path: C++/ialos }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: 'x86_64-apple-darwin,aarch64-apple-darwin' }
+      # The certificate and the notarization key; packaging/macos.sh makes nothing without them.
+      - name: Signing
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_NOTARY_KEY_JSON: ${{ secrets.APPLE_NOTARY_KEY_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          pwd_=$(openssl rand -base64 32)
+          security create-keychain -p "$pwd_" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$pwd_" build.keychain
+          security set-keychain-settings -t 3600 -u build.keychain
+          printf %s "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pwd_" build.keychain >/dev/null
+          identity=$(security find-identity -v -p codesigning build.keychain | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.*)"$/\1/')
+          [ -n "$identity" ]
+          key="$RUNNER_TEMP/notary.p8"
+          { echo "-----BEGIN PRIVATE KEY-----"; jq -r .private_key <<<"$APPLE_NOTARY_KEY_JSON" | fold -w 64; echo "-----END PRIVATE KEY-----"; } > "$key"
+          {
+            echo "APPLE_SIGNING_IDENTITY=$identity"
+            echo "APPLE_API_ISSUER=$(jq -r .issuer_id <<<"$APPLE_NOTARY_KEY_JSON")"
+            echo "APPLE_API_KEY=$(jq -r .key_id <<<"$APPLE_NOTARY_KEY_JSON")"
+            echo "APPLE_API_KEY_PATH=$key"
+          } >> "$GITHUB_ENV"
+      - run: Rust/keydeck/packaging/macos.sh "${{ needs.meta.outputs.version }}"
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/notary.p8"
+      - uses: actions/upload-artifact@v4
+        with: { name: macos, path: Rust/keydeck/dist/macos/keydeck-*-macos.dmg, if-no-files-found: error }
+
+  release:
+    needs: [meta, linux, windows, macos]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/keydeck-*
+          prerelease: true
+          generate_release_notes: true

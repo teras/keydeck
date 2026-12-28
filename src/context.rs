@@ -33,3 +33,10 @@ pub struct PullTrigger {
     /// "active window" state.
     pub on_focus: Box<dyn Fn(&str) + Send>,
 }
+
+/// The values that a button may show.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Values {
+    pub services: std::collections::BTreeMap<String, String>,
+    pub variables: std::collections::BTreeMap<String, String>,
+}

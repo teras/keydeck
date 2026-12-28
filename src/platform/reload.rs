@@ -11,7 +11,6 @@
 //! * **Exit** is driven by a `ctrlc` handler covering Ctrl-C / termination.
 
 use crate::event::{send, DeviceEvent};
-use crate::{error_log, verbose_log};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -27,7 +26,7 @@ pub fn spawn_control_listener(tx: Sender<DeviceEvent>, active: Arc<AtomicBool>) 
 
 /// Watches the configuration file and emits [`DeviceEvent::Reload`] on change.
 fn spawn_config_watcher(tx: Sender<DeviceEvent>, active: Arc<AtomicBool>) {
-    let config_path = keydeck::get_config_path();
+    let config_path = crate::get_config_path();
     let watch_dir = config_path
         .parent()
         .map(|p| p.to_path_buf())
@@ -53,31 +52,32 @@ fn spawn_config_watcher(tx: Sender<DeviceEvent>, active: Arc<AtomicBool>) {
 
         verbose_log!("Watching {:?} for configuration changes", config_path);
 
-        // Debounce: editors emit bursts of events for a single save.
-        let mut last_reload = Instant::now() - Duration::from_secs(10);
-        let debounce = Duration::from_millis(300);
+        // A save is many events, the file half written at the first of them: it is read once they stop.
+        let mut changed: Option<Instant> = None;
+        let quiet = Duration::from_millis(300);
 
         while active.load(Ordering::Relaxed) {
-            match watch_rx.recv_timeout(Duration::from_millis(500)) {
+            match watch_rx.recv_timeout(changed.map_or(Duration::from_millis(500), |c| quiet.saturating_sub(c.elapsed()))) {
                 Ok(Ok(event)) => {
                     let touches_config = event.paths.iter().any(|p| p == &config_path);
                     let is_change = matches!(
                         event.kind,
                         EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
                     );
-                    if touches_config
-                        && is_change
-                        && last_reload.elapsed() >= debounce
-                        && config_path.exists()
-                    {
-                        last_reload = Instant::now();
-                        verbose_log!("Configuration file changed, triggering reload");
-                        send(&tx, DeviceEvent::Reload);
+                    if touches_config && is_change {
+                        changed = Some(Instant::now());
                     }
                 }
                 Ok(Err(e)) => error_log!("Config watch error: {}", e),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if changed.is_some_and(|c| c.elapsed() >= quiet) {
+                changed = None;
+                if config_path.exists() {
+                    verbose_log!("Configuration file changed, triggering reload");
+                    send(&tx, DeviceEvent::Reload);
+                }
             }
         }
 

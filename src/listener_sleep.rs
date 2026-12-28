@@ -3,7 +3,6 @@
 
 use crate::listener_device::{forget_all_devices, KnownDevices};
 use crate::event::DeviceEvent;
-use crate::error_log;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;

@@ -99,6 +99,20 @@ pub struct BarStyle {
     pub direction: BarDirection,
 }
 
+/// `count` pieces in a row of pixels with `space` between them: where the i-th begins and how long it is. Where there is no room
+/// for the space, without it; where there are more than the pixels, one over the other, a pixel each.
+fn pieces(total: u32, count: u32, space: u32) -> impl Fn(u32) -> (u32, u32) {
+    let (total, count) = (total.max(1), count.max(1));
+    let spaces = u64::from(count - 1) * u64::from(space);
+    let each = u64::from(total).saturating_sub(spaces) / u64::from(count);
+    let before = (u64::from(total).saturating_sub(each * u64::from(count) + spaces) / 2) as u32;
+    move |i| {
+        if each > 0 { return (before + i * (each as u32 + space), each as u32); }
+        let at = |i: u32| (u64::from(i) * u64::from(total) / u64::from(count)) as u32;
+        (at(i).min(total - 1), (at(i + 1) - at(i)).max(1))
+    }
+}
+
 /// Render a progress bar directly onto canvas with support for all four directions
 pub fn render_bar(
     canvas: &mut RgbaImage,
@@ -110,9 +124,10 @@ pub fn render_bar(
 ) {
     let Area { x, y, width, height } = area;
     let BarStyle { segments, direction } = style;
+    if width == 0 || height == 0 { return; }
     // Calculate percentage
     let (min, max) = range;
-    let value = value.clamp(min, max);
+    let value = value.max(min).min(max); // a range may be written backwards
     let percent = if max > min {
         (value - min) / (max - min)
     } else {
@@ -126,34 +141,11 @@ pub fn render_bar(
             // Horizontal bar
             if let Some(seg_count) = segments {
                 // Segmented bar
-                if seg_count > 0 {
-                    let segment_spacing = 2;
-                    let total_spacing = (seg_count - 1) * segment_spacing;
-                    let segment_width = (width - total_spacing) / seg_count;
-
-                    // Calculate remaining space and distribute as padding
-                    let used_width = seg_count * segment_width + total_spacing;
-                    let remaining = width - used_width;
-                    let offset_x = remaining / 2;
-
-                    let filled_segments = (percent * seg_count as f32).floor() as u32;
-
-                    for i in 0..filled_segments {
-                        let seg_x = if matches!(direction, BarDirection::LeftToRight) {
-                            // Fill from left
-                            x + offset_x as i64 + (i * (segment_width + segment_spacing)) as i64
-                        } else {
-                            // Fill from right
-                            x + (width - offset_x - ((i + 1) * (segment_width + segment_spacing)))
-                                as i64
-                        };
-
-                        draw_filled_rect_mut(
-                            canvas,
-                            Rect::at(seg_x as i32, y as i32).of_size(segment_width, height),
-                            color_rgba,
-                        );
-                    }
+                let piece = pieces(width, seg_count, 2);
+                for i in 0..(percent * seg_count as f32).floor() as u32 {
+                    let (at, w) = piece(i);
+                    let at = if matches!(direction, BarDirection::LeftToRight) { at } else { width - at - w };
+                    draw_filled_rect_mut(canvas, Rect::at((x + at as i64) as i32, y as i32).of_size(w, height), color_rgba);
                 }
             } else {
                 // Continuous bar
@@ -177,34 +169,11 @@ pub fn render_bar(
             // Vertical bar
             if let Some(seg_count) = segments {
                 // Segmented bar
-                if seg_count > 0 {
-                    let segment_spacing = 2;
-                    let total_spacing = (seg_count - 1) * segment_spacing;
-                    let segment_height = (height - total_spacing) / seg_count;
-
-                    // Calculate remaining space and distribute as padding
-                    let used_height = seg_count * segment_height + total_spacing;
-                    let remaining = height - used_height;
-                    let offset_y = remaining / 2;
-
-                    let filled_segments = (percent * seg_count as f32).floor() as u32;
-
-                    for i in 0..filled_segments {
-                        let seg_y = if matches!(direction, BarDirection::BottomToTop) {
-                            // Fill from bottom
-                            y + (height - offset_y - ((i + 1) * (segment_height + segment_spacing)))
-                                as i64
-                        } else {
-                            // Fill from top
-                            y + offset_y as i64 + (i * (segment_height + segment_spacing)) as i64
-                        };
-
-                        draw_filled_rect_mut(
-                            canvas,
-                            Rect::at(x as i32, seg_y as i32).of_size(width, segment_height),
-                            color_rgba,
-                        );
-                    }
+                let piece = pieces(height, seg_count, 2);
+                for i in 0..(percent * seg_count as f32).floor() as u32 {
+                    let (at, h) = piece(i);
+                    let at = if matches!(direction, BarDirection::BottomToTop) { height - at - h } else { at };
+                    draw_filled_rect_mut(canvas, Rect::at(x as i32, (y + at as i64) as i32).of_size(width, h), color_rgba);
                 }
             } else {
                 // Continuous bar
@@ -238,7 +207,7 @@ pub fn render_gauge(
     let Area { x, y, width, height } = area;
     // Calculate percentage
     let (min, max) = range;
-    let value = value.clamp(min, max);
+    let value = value.max(min).min(max); // a range may be written backwards
     let percent = if max > min {
         (value - min) / (max - min)
     } else {
@@ -293,11 +262,11 @@ pub fn render_multi_bar(
     match direction {
         BarDirection::LeftToRight | BarDirection::RightToLeft => {
             // Horizontal bars stacked vertically
-            let total_spacing = (bar_count - 1) * bar_spacing;
-            let bar_height = (height - total_spacing) / bar_count;
+            let piece = pieces(height, bar_count, bar_spacing);
 
             for (i, &value) in values.iter().enumerate() {
-                let bar_y = y + (i as u32 * (bar_height + bar_spacing)) as i64;
+                let (at, bar_height) = piece(i as u32);
+                let bar_y = y + at as i64;
                 let color = colors.get(i).copied().unwrap_or((255, 255, 255));
                 let bar = Area {
                     x,
@@ -310,11 +279,11 @@ pub fn render_multi_bar(
         }
         BarDirection::TopToBottom | BarDirection::BottomToTop => {
             // Vertical bars side-by-side
-            let total_spacing = (bar_count - 1) * bar_spacing;
-            let bar_width = (width - total_spacing) / bar_count;
+            let piece = pieces(width, bar_count, bar_spacing);
 
             for (i, &value) in values.iter().enumerate() {
-                let bar_x = x + (i as u32 * (bar_width + bar_spacing)) as i64;
+                let (at, bar_width) = piece(i as u32);
+                let bar_x = x + at as i64;
                 let color = colors.get(i).copied().unwrap_or((255, 255, 255));
                 let bar = Area {
                     x: bar_x,
@@ -325,5 +294,26 @@ pub fn render_multi_bar(
                 render_bar(canvas, bar, value, range, color, style);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn more_pieces_than_there_is_room_for() {
+        let area = Area { x: 5, y: 5, width: 62, height: 62 };
+        for direction in [BarDirection::LeftToRight, BarDirection::RightToLeft, BarDirection::TopToBottom, BarDirection::BottomToTop] {
+            for n in [1, 2, 21, 22, 25, 64, 256] {
+                let mut c = RgbaImage::new(72, 72);
+                render_bar(&mut c, area, 100.0, (0.0, 100.0), (255, 0, 0), BarStyle { segments: Some(n), direction });
+                assert!(c.pixels().any(|p| p[0] == 255), "{n} segments {direction:?}");
+                let mut c = RgbaImage::new(72, 72);
+                render_multi_bar(&mut c, area, &vec![100.0; n as usize], (0.0, 100.0), &vec![(0, 255, 0); n as usize], 2, BarStyle { segments: None, direction });
+                assert!(c.pixels().any(|p| p[1] == 255), "{n} bars {direction:?}");
+            }
+        }
+        render_bar(&mut RgbaImage::new(9, 9), Area { width: 0, ..area }, 1.0, (100.0, 0.0), (1, 1, 1), BarStyle { segments: None, direction: BarDirection::LeftToRight });
     }
 }

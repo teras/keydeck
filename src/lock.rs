@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025 Panayotis Katsaloulis
 
-use crate::error_log;
 use std::fs::{remove_file, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -83,6 +82,9 @@ fn check_stale_lock() -> bool {
 }
 
 pub fn ensure_lock() {
+    // One at a time looks who has it and takes it: else the one that is slower takes away what the other has just made
+    let gate = OpenOptions::new().create(true).truncate(false).write(true).open(KEYDECK_LOCK.with_extension("gate")).ok();
+    if let Some(g) = &gate { let _ = g.lock(); }
     // Check for stale lock file
     if Path::new(&*KEYDECK_LOCK).exists() && !check_stale_lock() {
         error_log!("Error: Another instance of the program is already running.");

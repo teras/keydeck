@@ -61,7 +61,7 @@ fn set_focus_x11(class: &String, title: &String) -> Result<(), String> {
     // Iterate over each window and attempt to find a match
     for window in window_ids {
         // Get WM_CLASS
-        let wm_class = get_wm_class(&conn, window, wm_class_atom)?;
+        let wm_class = get_wm_class(&conn, window, wm_class_atom).unwrap_or(None); // one that is gone meanwhile is no window
         // Get window title
         let window_title = get_window_title(
             &conn,
@@ -69,7 +69,7 @@ fn set_focus_x11(class: &String, title: &String) -> Result<(), String> {
             net_wm_name_atom,
             utf8_string_atom,
             wm_name_atom,
-        )?;
+        ).unwrap_or(None);
 
         // Perform matching
         // If both class and title are empty, skip (shouldn't happen due to earlier check)
@@ -192,12 +192,8 @@ fn get_wm_class(
         return Ok(None);
     }
 
-    let res_name = String::from_utf8(parts[0].to_vec())
-        .map_err(|e| format!("Failed to parse res_name from WM_CLASS: {}", e))?;
-    let res_class = String::from_utf8(parts[1].to_vec())
-        .map_err(|e| format!("Failed to parse res_class from WM_CLASS: {}", e))?;
-
-    Ok(Some((res_name, res_class)))
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    Ok(Some((text(parts[0]), text(parts[1]))))
 }
 
 /// Retrieves the window title using `_NET_WM_NAME` or falls back to `WM_NAME`.

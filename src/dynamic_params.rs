@@ -16,6 +16,14 @@ use std::sync::Arc;
 /// Error indicator displayed when dynamic parameter evaluation fails
 pub const ERROR_INDICATOR: &str = "⚠";
 
+/// An icon's name with values in it (`cpu_${service:x}.png`) as a pattern of the names it may be; `None`: it has none.
+pub fn varying(name: &str) -> Option<Regex> {
+    let mut parts = name.split("${");
+    let mut out = regex::escape(parts.next()?);
+    for p in parts { out = out + ".*" + &regex::escape(p.split_once('}')?.1); }
+    name.contains("${").then(|| Regex::new(&format!("^{out}$")).ok()).flatten()
+}
+
 /// Evaluates all dynamic parameters in a string and returns a map of parameter -> value.
 /// Supports five provider types:
 /// - ${time:FORMAT} - Current time using strftime format
@@ -70,10 +78,11 @@ pub fn evaluate_dynamic_params(
 
 /// Evaluates ${time:FORMAT} provider using chrono
 fn evaluate_time_provider(format: &str) -> String {
-    let now = Local::now();
-    match now.format(format).to_string().is_empty() {
-        true => ERROR_INDICATOR.to_string(),
-        false => now.format(format).to_string(),
+    // `to_string` panics on a wrong format, `write!` says so
+    let mut s = String::new();
+    match std::fmt::Write::write_fmt(&mut s, format_args!("{}", Local::now().format(format))) {
+        Ok(()) if !s.is_empty() => s,
+        _ => ERROR_INDICATOR.to_string(),
     }
 }
 
@@ -135,6 +144,12 @@ mod tests {
         let result = evaluate_time_provider("%Y");
         assert!(result.len() == 4); // Year is 4 digits
         assert!(result.parse::<i32>().is_ok());
+    }
+
+    #[test]
+    fn a_wrong_time_format_is_an_error_not_a_panic() {
+        assert_eq!(evaluate_time_provider("%Q"), ERROR_INDICATOR);
+        assert_eq!(evaluate_time_provider("%"), ERROR_INDICATOR);
     }
 
     #[test]

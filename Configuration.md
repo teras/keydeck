@@ -494,6 +494,7 @@ Buttons support multiple actions, executed in sequence:
   - **sleep**: Waits for system sleep/wake event
   - **newdevice**: Waits for a new device to connect
   - **removeddevice**: Waits for a device to disconnect
+  - **page**: Waits for this device to show another page
 
   **Examples:**
 
@@ -531,7 +532,7 @@ Buttons support multiple actions, executed in sequence:
       app: firefox
       key: F5
     ```
-- **Return**: Stops execution of the current action sequence successfully. Remaining actions are not executed, but no error is raised.
+- **Return**: Ends the macro it is in, or the button's whole list, successfully, from inside any `try`, `else`, `and`, `or` too. Remaining actions are not executed, but no error is raised.
   - **Example**: `- return:`
 - **Fail**: Stops execution of the current action sequence with an error. This triggers error handling in try/else blocks.
   - **Example**: `- fail:`
@@ -743,14 +744,15 @@ The following events are dispatched by the system and can be waited for using `w
 
 | Event Type | Dispatched When | Dispatched From |
 |------------|----------------|-----------------|
-| `focus` | Window focus changes (class or title) | Central event loop in `server.rs` |
-| `tick` | Timer fires (at global `tick_time` interval, default 2s) | Central event loop in `server.rs` |
-| `sleep` | System enters/exits sleep mode | Central event loop in `server.rs` |
-| `newdevice` | New device connected | Central event loop in `server.rs` |
-| `removeddevice` | Device disconnected | Central event loop in `server.rs` |
+| `focus` | Window focus changes (class or title) | Central event loop (`src/server.rs`) |
+| `tick` | Timer fires (at global `tick_time` interval, default 2s) | Central event loop (`src/server.rs`) |
+| `sleep` | System enters/exits sleep mode | Central event loop (`src/server.rs`) |
+| `newdevice` | New device connected | Central event loop (`src/server.rs`) |
+| `removeddevice` | Device disconnected | Central event loop (`src/server.rs`) |
+| `page` | This device shows another page | Central event loop (`src/server.rs`) |
 
 **Event Behavior:**
-- All events are dispatched through the central event loop in `server.rs`
+- All events are dispatched through the central event loop (`src/server.rs`)
 - Event dispatching calls `check_pending_event()` on all devices
 - If a device has a pending `wait_for` with matching event type, actions resume
 - `wait_for` matches only on event type, not on specific details

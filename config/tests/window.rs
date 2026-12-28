@@ -1,0 +1,392 @@
+//! The window used as a user does, over a configuration of its own, with the server and the deck that is not there.
+use ialos::testing::*;
+use keydeck_config::{App, Editing, dress, model::Place, server, store};
+use keydeck::{virtual_device as deck, Action, ButtonConfig, KeyDeckConf};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const CONF: &str = "
+templates:
+  Base:
+    button5: {text: 'from base', background: '0x334455'}
+  More: {inherits: [Base]}
+buttons:
+  mute: {text: \"\u{1f507}\", background: red, actions: [{key: VolumeMute}]}
+colors: {red: '0xaa2222', blue: '0x2255cc'}
+services: {cpu: {exec: 'echo 42', interval: 5.0}}
+macros:
+  open: {params: {what: firefox}, actions: [{exec: '${what}'}]}
+default:
+  Main:
+    inherits: [Base]
+    button1: {text: 'Web', background: blue, icon: web.png, actions: [{jump: Web}]}
+    button2: mute
+    button3: {text: '${service:cpu}%', draw: [{type: gauge, value: '42', range: [0, 100], color: '#33cc66'}]}
+    button7: {actions: [{try: [{exec: 'true'}, {key: LCtrl+c}], else: [{fail: null}]}]}
+  Web:
+    when: {window: firefox}
+    button1: {text: Back, actions: [{auto_jump: null}]}
+";
+
+struct User { t: Test<App>, dir: PathBuf }
+impl User {
+    fn step(&mut self, n: usize) { for _ in 0..n { self.t.step(); self.t.data.between(&self.t.window); } }
+    /// Until the pictures are drawn.
+    fn settle(&mut self) { for _ in 0..60 { self.step(2); std::thread::sleep(Duration::from_millis(15)); } }
+    fn click(&mut self, role: u32, name: &str) { self.t.click(role, name); self.step(1); }
+    fn conf(&self) -> &KeyDeckConf { &self.t.data.conf }
+    fn file(&self) -> String { std::fs::read_to_string(self.dir.join("config.yaml")).unwrap() }
+    fn button(&self, page: &str, n: u8) -> Option<&ButtonConfig> { self.conf().page_groups["default"].pages[page].buttons.get(&format!("button{n}")) }
+    fn detailed(&self, page: &str, n: u8) -> &keydeck::Button { match self.button(page, n) { Some(ButtonConfig::Detailed(b)) => b, b => panic!("{b:?}") } }
+    fn png(&mut self, name: &str) { if let Ok(d) = std::env::var("KEYDECK_SHOTS") { self.settle(); self.t.png(&format!("{d}/{name}.png")); } }
+}
+
+fn until(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(8);
+    while !f() { assert!(Instant::now() < end, "not in time: {what}"); std::thread::sleep(Duration::from_millis(20)); }
+}
+
+/// The test's folder, which goes with it, whether it passed or not.
+struct Goes(std::path::PathBuf);
+impl Drop for Goes { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+/// One test: the configuration's folder and the deck are the process's.
+#[test]
+fn the_window() {
+    let dir = std::env::temp_dir().join(format!("keydeck-test-{}-window", std::process::id()));
+    let _goes = Goes(dir.clone());
+    // SAFETY: before any thread; the folders are this test's alone
+    unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir); std::env::set_var("XDG_RUNTIME_DIR", &dir); std::env::set_var("HOME", &dir); }
+    // Windows finds its folder for settings by this; the lock is in the folder for temporary files, which is as it was
+    #[cfg(windows)]
+    unsafe { std::env::set_var("USERPROFILE", &dir); std::env::set_var("APPDATA", dir.join("AppData/Roaming")); std::fs::create_dir_all(dir.join("AppData/Roaming")).unwrap(); }
+    let dir = keydeck::get_config_dir();
+    assert!(dir.starts_with(std::env::temp_dir()), "not the user's own: {}", dir.display());
+    std::fs::create_dir_all(dir.join("icons")).unwrap();
+    std::fs::write(dir.join("config.yaml"), CONF).unwrap();
+    image::RgbaImage::from_fn(48, 48, |x, y| image::Rgba([x as u8 * 5, 200, y as u8 * 5, 255])).save(dir.join("icons/web.png")).unwrap();
+    std::fs::write(dir.join("icons/unused.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#).unwrap();
+
+    std::thread::spawn(keydeck::server::start_server);
+    until("the deck", || deck::shown(1).is_some());
+    let (tell, told) = std::sync::mpsc::channel();
+    server::follow(move |v| tell.send(v).is_ok());
+    let mut app = App::new();
+    app.found(server::decks().unwrap());
+    app.server = told.recv_timeout(Duration::from_secs(5)).unwrap();
+    #[cfg(windows)] // the server tells its values over a socket that Windows has not
+    { app.server = Some(Default::default()); }
+    assert!(app.server.is_some());
+    let t = Test::view(app, App::view);
+    dress(&t.window);
+    let mut u = User { t, dir: dir.clone() };
+    u.t.resize(1200, 800);
+    u.step(3);
+    assert_eq!(u.t.data.place, Place::Page("Main".into()));
+    assert!(!u.t.data.changed(), "nothing is changed by looking");
+    u.png("1-page");
+    // the edge of the window is dragged fast: the first frame that is shown of a size is laid out for it, not for the one before it
+    let shown = |u: &User| -> (i32, Vec<u8>) {
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: the pixels of the last frame that was shown, RGBA8
+        unsafe { let p = ialos::raw::ial_test_pixels(u.t.window.raw(), &mut w, &mut h); (w, std::slice::from_raw_parts(p.cast(), (w * h * 4) as usize).to_vec()) }
+    };
+    u.settle();
+    for w in [1500, 1250, 1600, 1130] {
+        // as from the system: it comes between two frames
+        u.t.window.frame(&mut u.t.data, |a, ui| { unsafe { ialos::raw::ial_test_resize(ui.raw(), w, 800) }; a.view(ui); });
+        let mut first = shown(&u);
+        for _ in 0..5 { if first.0 == w { break; } u.step(1); first = shown(&u); }
+        assert_eq!(first.0, w);
+        u.settle();
+        assert!(first == shown(&u), "the first frame at {w} is not as it stays");
+    }
+    u.t.resize(1200, 800);
+    // a value changes: until its new picture is drawn the button shows the one before it, not an empty place
+    let pixel = |u: &mut User, n: &str| {
+        let at = u.t.find(BUTTON, n)[0];
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: the pixels of the last frame, RGBA8
+        unsafe { let p = ialos::raw::ial_test_pixels(u.t.window.raw(), &mut w, &mut h).cast::<u8>(); let p = p.add(((at.1 - 25.0) as usize * w as usize + (at.0 - 20.0) as usize) * 4); [*p, *p.add(1), *p.add(2)] }
+    };
+    u.settle();
+    let (drawn, was) = (pixel(&mut u, "3"), u.detailed("Main", 3).clone());
+    if let Some(ButtonConfig::Detailed(b)) = u.t.data.conf.page_groups["default"].pages["Main"].buttons.get_mut("button3") { b.text = Some(serde_yaml_ng::from_str("'77%'").unwrap()); }
+    u.t.step();
+    let next = pixel(&mut u, "3");
+    if let Some(ButtonConfig::Detailed(b)) = u.t.data.conf.page_groups["default"].pages["Main"].buttons.get_mut("button3") { *b = was; }
+    assert_eq!(next, drawn, "no flicker");
+    assert_ne!(drawn, pixel(&mut u, "4"), "an empty place looks different");
+    if std::env::var("KEYDECK_SHOTS").is_ok() { u.t.window.set_dark(Some(true)); u.click(BUTTON, "1"); u.png("2-button"); u.t.window.set_dark(Some(false)); u.click(BUTTON, "Main"); }
+
+    u.t.resize(992, 560);
+    u.png("1-narrow");
+    u.t.resize(1200, 800);
+
+    // a button's text, with what is offered for it
+    u.click(BUTTON, "8");
+    assert_eq!(u.t.data.editing, Editing::Button(8));
+    u.t.click(FIELD, "What it says");
+    u.t.type_text("$ser");
+    u.t.key("Return");
+    u.t.key("Return");
+    assert_eq!(serde_yaml_ng::to_string(u.detailed("Main", 8)).unwrap(), "text: ${service:cpu}\n");
+    u.t.type_text(" ok");
+    assert!(serde_yaml_ng::to_string(u.detailed("Main", 8)).unwrap().contains("${service:cpu} ok"), "the caret is after it");
+
+    // what it does: an action of another kind, its order, its fields
+    u.click(BUTTON, "Add an action");
+    u.t.choose("Page", "Web");
+    u.click(BUTTON, "Add an action");
+    assert_eq!(u.detailed("Main", 8).actions.as_ref().unwrap().len(), 2);
+    u.t.choose_nth("Kind", 1, "Call macro");
+    u.t.choose("Macro", "open");
+    let macros = |u: &User| u.detailed("Main", 8).actions.as_ref().unwrap().iter().find_map(|a| if let Action::Macro(m) = a { Some(m.clone()) } else { None }).unwrap();
+    assert_eq!(macros(&u).name, "open");
+    u.png("3-actions");
+    u.t.click(FIELD, "firefox");
+    u.t.type_text("kate");
+    assert_eq!(macros(&u).params["what"], "kate");
+
+    // applied: on the deck, and in the file as the server reads it
+    assert!(u.t.data.changed());
+    u.t.key_with("s", ialos::raw::IAL_MOD_CTRL);
+    assert!(!u.t.data.changed() && u.t.data.error.is_none(), "{:?}", u.t.data.error);
+    assert!(u.file().contains("what: kate"), "{}", u.file());
+    until("the deck shows it", || deck::shown(8).is_some());
+
+    // an inherited button, changed here; emptied again
+    u.click(BUTTON, "5");
+    assert!(u.button("Main", 5).is_none());
+    u.click(BUTTON, "Change it here");
+    assert_eq!(u.detailed("Main", 5).background.as_deref(), Some("0x334455"));
+    u.click(BUTTON, "Empty this button");
+    u.click(BUTTON, "Empty it");
+    assert!(u.button("Main", 5).is_none());
+
+    // a page dragged under the other, and back
+    let order = |u: &User| u.conf().page_groups["default"].pages.keys().cloned().collect::<Vec<_>>().join(" ");
+    assert_eq!(order(&u), "Main Web");
+    let (a, b) = (u.t.find(ROW, "Main")[0], u.t.find(ROW, "Web")[0]);
+    u.t.drag(a, (b.0, b.1 + 12.0));
+    assert_eq!(order(&u), "Web Main");
+    u.settle();
+    u.t.drag(a, (b.0, b.1 + 12.0));
+    assert_eq!(order(&u), "Main Web");
+    u.settle();
+
+    // dragged onto an empty one, and onto one that has something
+    let (a, b, c) = (u.t.find(BUTTON, "1")[0], u.t.find(BUTTON, "9")[0], u.t.find(BUTTON, "3")[0]);
+    u.t.drag(a, b);
+    assert_eq!(u.detailed("Main", 9).icon.as_deref(), Some("web.png"));
+    u.t.drag(a, c);
+    assert!(u.t.has(DIALOG, "Replace this button?"));
+    u.click(BUTTON, "Cancel");
+    assert!(u.detailed("Main", 3).draw.is_some());
+
+    // a page renamed: what leads to it follows
+    u.click(TAB, "Edit");
+    let more = u.t.find(ROW, "Web")[0];
+    u.t.press((more.0 + 118.0, more.1));
+    u.t.release();
+    u.click(ITEM, "Rename");
+    u.t.type_text("Browser");
+    u.t.key("Return");
+    assert!(u.conf().page_groups["default"].pages.contains_key("Browser"));
+    assert!(matches!(&u.detailed("Main", 1).actions.as_ref().unwrap()[0], Action::Jump { jump } if jump == "Browser"));
+
+    // walked through
+    u.click(TAB, "Navigate");
+    u.click(BUTTON, "1");
+    assert_eq!(u.t.data.place, Place::Page("Browser".into()));
+    u.click(BUTTON, "1");
+    assert_eq!(u.t.data.place, Place::Page("Main".into()), "home");
+    u.click(TAB, "Edit");
+    u.t.hold(ialos::raw::IAL_MOD_ALT); assert!(u.t.data.walk, "while Alt is held");
+    u.t.hold(0); assert!(!u.t.data.walk);
+
+    // a shortcut from the keyboard
+    u.click(BUTTON, "10");
+    u.click(BUTTON, "Add an action");
+    u.t.choose("Kind", "Send key");
+    u.click(BUTTON, "Record");
+    for (k, down) in [("Left Ctrl", true), ("Left Shift", true), ("T", true), ("T", false), ("Left Shift", false)] { u.t.record(k, down); }
+    assert!(matches!(&u.detailed("Main", 10).actions.as_ref().unwrap()[0], Action::Key { key } if key == "LCtrl+LShift+t"), "{:?}", u.detailed("Main", 10).actions);
+
+    // a template that is inherited stays; a new service; the conditions of a page
+    u.click(ROW, "Templates");
+    u.click(ROW, "More");
+    assert_eq!(u.t.data.place, Place::Template("More".into()));
+    u.png("4-template");
+    u.click(ROW, "Services");
+    u.click(BUTTON, "Add");
+    u.t.type_text("net");
+    u.t.key("Return");
+    assert_eq!(u.t.data.editing, Editing::Service("net".into()));
+    u.t.click(FIELD, "For the shell");
+    u.t.type_text("echo 7");
+    assert_eq!(u.conf().services.as_ref().unwrap()["net"].exec, "echo 7");
+    u.png("5-service");
+    u.click(ROW, "Pages");
+    u.click(ROW, "Browser");
+    u.click(BUTTON, "And...");
+    u.png("6-page");
+    let when = u.t.find(FIELD, "window");
+    u.t.press(*when.last().unwrap()); u.t.release();
+    u.t.type_text("mode");
+    let v = u.t.find(FIELD, "value"); u.t.press(v[0]); u.t.release();
+    u.t.type_text("a, b");
+    let y = serde_yaml_ng::to_string(&u.conf().page_groups["default"].pages["Browser"]).unwrap();
+    assert!(y.contains("window: firefox") && y.contains("mode:\n  - a\n  - b"), "{y}");
+
+    // the macro whose parameter is the command; a gauge
+    u.click(ROW, "Macros");
+    u.click(ROW, "open");
+    u.png("7-macro");
+    u.click(ROW, "Global");
+    let conf = store::text(u.conf()).unwrap();
+    u.click(TAB, "Dark");
+    assert_eq!(std::fs::read_to_string(dir.join(".appearance")).unwrap(), "dark");
+    assert_eq!(App::new().look_as.dark(), Some(true), "it is kept");
+    assert_eq!(store::text(u.conf()).unwrap(), conf, "it is not the configuration's");
+    u.step(2);
+    assert!(unsafe { ialos::raw::ial_theme_is_dark(u.t.window.raw()) });
+    u.png("11-dark");
+    u.click(TAB, "System");
+    u.png("8-global");
+    u.click(ROW, "Device");
+    u.png("9-device");
+    u.click(ROW, "Buttons");
+    u.click(ROW, "mute");
+    assert_eq!(u.t.data.place, Place::Definition("mute".into()));
+    u.png("10-definition");
+
+    // what the server cannot run is not applied, and is said
+    u.t.data.conf.tick_time = 0.0;
+    let before = u.file();
+    u.click(BUTTON, "Apply");
+    assert!(u.t.data.error.as_ref().unwrap().contains("tick_time"), "{:?}", u.t.data.error);
+    assert_eq!(u.file(), before);
+    u.click(BUTTON, "Dismiss");
+    u.t.data.conf.tick_time = 2.0;
+    u.click(BUTTON, "Apply");
+    assert!(u.t.data.error.is_none() && u.file().contains("Browser"));
+
+    // the log, the clean-up, the pictures' chooser
+    u.click(ROW, "Global");
+    u.png("15-global");
+    std::fs::write(keydeck::get_log_path(), "[03:58:10.797] Starting KeyDeck\n[03:58:10.800] WARNING: a warning\n[03:58:11.000] ERROR: an error\n  with more of it\n").unwrap();
+    u.click(BUTTON, "Running");
+    assert!(u.t.has(ITEM, "Stop") && u.t.has(ITEM, "Reinstall service"));
+    u.png("18-service");
+    u.click(ITEM, "View log");
+    std::thread::sleep(Duration::from_millis(300));
+    u.step(2);
+    u.png("11-log");
+    assert!(!u.t.find_any("4 of 4").is_empty());
+    u.click(TAB, "Errors");
+    assert!(!u.t.find_any("2 of 4").is_empty(), "an error, with all of its lines");
+    assert!(u.t.has(DIALOG, "Log"));
+    u.t.key("Escape");
+    u.t.data.edit(Editing::Place);
+    u.t.resize(1200, 1400); // it is far down
+    u.step(3);
+    u.click(BUTTON, "Clean up...");
+    u.t.resize(1200, 800);
+    u.step(3);
+    u.png("12-clean");
+    assert!(u.t.has(TAB, "Unused (1)") && u.t.has(TAB, "In use (1)"));
+    u.click(BUTTON, "Delete 1");
+    u.click(BUTTON, "Delete");
+    assert!(!dir.join("icons/unused.svg").exists() && dir.join("icons/web.png").exists());
+
+    u.click(ROW, "Pages");
+    u.click(ROW, "Main");
+    u.click(BUTTON, "11");
+    u.click(BUTTON, "Choose an icon");
+    u.png("13-icons");
+    let from = dir.join("drop.svg");
+    std::fs::write(&from, r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>"#).unwrap();
+    u.t.key("Escape");
+    let at = u.t.find(BUTTON, "Choose an icon")[0];
+    u.t.drop_files(at, &[from.to_str().unwrap()]);
+    let name = u.detailed("Main", 11).icon.clone().unwrap();
+    assert!(name.ends_with(".png") && dir.join("icons").join(&name).exists(), "{name}");
+
+    // straight onto the grid: a new button, another's icon; not onto one that is a definition's
+    let grid = |u: &mut User, n: &str| { let at = u.t.find(BUTTON, n)[0]; u.t.drop_files(at, &[from.to_str().unwrap()]); u.step(1); };
+    assert!(u.button("Main", 14).is_none());
+    grid(&mut u, "14");
+    assert!(u.detailed("Main", 14).icon.is_some() && u.t.data.editing == Editing::Button(14));
+    let text = u.detailed("Main", 3).text.clone();
+    grid(&mut u, "3");
+    assert!(u.detailed("Main", 3).icon.is_some() && format!("{:?}", u.detailed("Main", 3).text) == format!("{text:?}"), "all else of it stays");
+    let was = store::text(u.conf()).unwrap();
+    grid(&mut u, "2");
+    assert_eq!(store::text(u.conf()).unwrap(), was, "a shared definition is not changed from here");
+
+    // what is not applied outlives the program; Reload goes back to what is, once it is said
+    let draft = dir.join(".draft.yaml");
+    let now = |u: &User| store::text(u.conf()).unwrap();
+    u.settle();
+    let full = now(&u);
+    assert!(u.t.data.changed() && draft.exists());
+    assert_eq!(store::text(&App::new().conf).unwrap(), full);
+    std::fs::OpenOptions::new().append(true).open(dir.join("config.yaml")).and_then(|mut f| std::io::Write::write_all(&mut f, b"\n# by hand\n")).unwrap();
+    let again = App::new();
+    assert!(again.changed() && again.error.unwrap().contains("changed since"));
+    u.png("14-bar");
+    u.click(BUTTON, "Reload");
+    u.click(BUTTON, "Cancel");
+    assert_eq!(now(&u), full, "nothing is lost before a yes");
+    u.click(BUTTON, "Reload");
+    u.t.click_nth(BUTTON, "Reload", 1);
+    u.settle();
+    assert!(!u.t.data.changed() && !draft.exists());
+
+    // what is added where it cannot be seen comes into view, and so does what is opened
+    u.click(BUTTON, "10");
+    u.t.resize(1200, 2000);
+    u.step(3);
+    let low = u.t.find(BUTTON, "Add a gauge")[0].1;
+    u.t.resize(1200, low as i32 + 60);
+    u.step(3);
+    u.click(BUTTON, "Add a gauge");
+    u.step(3);
+    u.png("16-added");
+    // the centre of its first line, and that of its last title, which has a field of 38 and its edge under it
+    let head = |u: &mut User| u.t.find_any("Gauge: (no value)")[0].1;
+    let end = |u: &mut User| u.t.find(ialos::raw::IAL_ROLE_TEXT, "Padding")[0].1 + 60.0;
+    let high = low + 60.0;
+    let (a, b) = (head(&mut u), end(&mut u));
+    assert!(a > 44.0 && b < high, "the whole of it: {a} to {b}, of {high}");
+    // shut, and opened again where there is no room for the whole of it: from its top
+    let at = u.t.find_any("Gauge: (no value)")[0];
+    u.t.press(at); u.t.release();
+    u.t.resize(1200, 560);
+    u.step(3);
+    let at = u.t.find_any("Gauge: (no value)")[0];
+    assert!(at.1 < 560.0 && !u.t.has(ialos::raw::IAL_ROLE_TEXT, "Padding"), "{at:?}");
+    u.t.press(at); u.t.release();
+    u.step(3);
+    u.png("17-opened");
+    let (a, b) = (head(&mut u), end(&mut u));
+    assert!(a > 44.0 && a < 100.0 && b > 560.0, "its top: {a} to {b}");
+    u.t.resize(1200, 800);
+    u.step(3);
+
+    // a colour that was none: picked and given up it is none again, and the button is not there
+    assert!(u.button("Main", 12).is_none());
+    u.click(BUTTON, "12");
+    u.click(BUTTON, "Pick the background");
+    let at = u.t.find(ialos::raw::IAL_ROLE_SLIDER, "Saturation and brightness")[0];
+    u.t.press(at); u.t.release();
+    assert!(u.detailed("Main", 12).background.is_some());
+    u.click(BUTTON, "Cancel");
+    assert!(u.button("Main", 12).is_none(), "{:?}", u.button("Main", 12));
+    u.t.key_with("s", ialos::raw::IAL_MOD_CTRL);
+    assert!(!draft.exists() && !u.t.data.changed());
+
+    let p = u.t.window.problems();
+    assert!(p.is_empty(), "the window made mistakes: {p:?}");
+}

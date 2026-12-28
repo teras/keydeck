@@ -5,10 +5,8 @@ use crate::device_info::{ButtonImage, ButtonLayout, DeviceInfo};
 use crate::device_trait::{DeviceError, DeviceReader, KeydeckDevice};
 use crate::elgato_device::ElgatoDevice;
 use crate::mirajazz_device::MirajazzDevice;
-use crate::{error_log, verbose_log};
 use elgato_streamdeck::{list_devices, new_hidapi};
 use image::DynamicImage;
-use std::path::Path;
 use std::sync::Arc;
 
 /// Creates a `HidApi` context configured for the current platform.
@@ -467,23 +465,6 @@ impl DeviceManager {
 
     pub fn iter_active_devices(&mut self) -> impl Iterator<Item = &mut Device> {
         self.devices.iter_mut().filter(|device| device.is_enabled())
-    }
-}
-
-pub fn find_path(file: &str, dir: Option<String>) -> Option<String> {
-    if Path::new(file).exists() {
-        Some(file.to_string())
-    } else {
-        let other_path = format!(
-            "{}/{}",
-            dir.clone().unwrap_or_else(|| ".".to_string()),
-            file.replace("\\", "/")
-        );
-        if Path::new(&other_path).exists() {
-            Some(other_path)
-        } else {
-            None
-        }
     }
 }
 

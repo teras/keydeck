@@ -9,10 +9,9 @@
 //! This is the original design, unchanged.
 
 use super::{dispatch_update, ERROR_BACKOFF, MAX_CONSECUTIVE_ERRORS};
-use crate::device_manager::find_device_by_serial;
+use crate::decks::find_device_by_serial;
 use crate::device_trait::KeydeckDevice;
 use crate::event::DeviceEvent;
-use crate::{error_log, verbose_log};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -51,6 +50,10 @@ pub fn button_listener(sn: &str, tx: &Sender<DeviceEvent>, active: &Arc<AtomicBo
                 match reader.read(Some(READ_TIMEOUT)) {
                     Ok(updates) => {
                         consecutive_errors = 0;
+                        // let go while this waited: another reader has the device now, and gives the same press
+                        if !active.load(Ordering::Relaxed) {
+                            break;
+                        }
                         for update in updates {
                             dispatch_update(update, &serial, &tx);
                         }

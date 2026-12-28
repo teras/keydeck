@@ -4,7 +4,7 @@
 use crate::pages::{Action, Button, ButtonConfig, DrawConfig, KeyDeckConf, Macro, TextConfig};
 use indexmap::IndexMap;
 use regex::Regex;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// Detects if a string contains dynamic parameter patterns.
 /// Dynamic patterns have the format ${provider:argument} (colon required).
@@ -127,7 +127,7 @@ fn has_dynamic_in_actions(
 /// Checks if a macro is dynamic, considering call-site parameter overrides
 fn is_macro_dynamic(
     macro_name: &str,
-    call_site_params: &HashMap<String, String>,
+    call_site_params: &IndexMap<String, String>,
     macros: &Option<IndexMap<String, Macro>>,
     visited_macros: &mut HashSet<String>,
 ) -> bool {
@@ -184,7 +184,7 @@ fn scan_yaml_value(
                 map.get(serde_yaml_ng::Value::String("macro".to_string()))
             {
                 // Extract call-site parameters
-                let mut call_params = HashMap::new();
+                let mut call_params = IndexMap::new();
                 for (key, val) in map {
                     if let serde_yaml_ng::Value::String(key_str) = key {
                         if key_str != "macro" {
@@ -248,6 +248,11 @@ pub fn is_button_dynamic(button: &Button, macros: &Option<IndexMap<String, Macro
 
     // Check text field
     if has_dynamic_in_text(&button.text) {
+        return true;
+    }
+
+    // Check the icon's name
+    if button.icon.as_deref().is_some_and(has_dynamic_pattern) {
         return true;
     }
 

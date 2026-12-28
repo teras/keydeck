@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=KeyDeck
+Comment=Stream Decks and their like
+Exec=keydeck-config
+Icon=com.teras.keydeck
+Terminal=false
+Categories=Utility;Settings;
+StartupWMClass=com.teras.keydeck

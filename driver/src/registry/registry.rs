@@ -213,6 +213,8 @@ mod tests {
             },
             protocol: ProtocolConfig {
                 protocol_version: 1,
+                device_mode: None,
+                report_id: None,
             },
             layout: Layout {
                 rows: 3,
@@ -228,6 +230,8 @@ mod tests {
             },
             input_mapping: InputMapping::default(),
             quirks: Quirks::default(),
+            background: None,
+            led: None,
         }
     }
 }

@@ -12,7 +12,6 @@
 use super::{dispatch_update, ERROR_BACKOFF, MAX_CONSECUTIVE_ERRORS};
 use crate::device_trait::DeviceReader;
 use crate::event::DeviceEvent;
-use crate::{error_log, verbose_log};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;

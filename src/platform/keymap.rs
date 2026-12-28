@@ -160,17 +160,22 @@ fn parse_key(token: &str) -> Result<Key, String> {
 
 /// Sends a key combination such as `"LCtrl+LShift+z"`.
 /// All keys are pressed in order, then released in reverse order.
-pub fn send_key_combination(combination: &str) -> Result<(), String> {
+fn keys(combination: &str) -> Result<Vec<Key>, String> {
     let keys: Vec<Key> = combination
         .split('+')
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .map(parse_key)
         .collect::<Result<_, _>>()?;
+    if keys.is_empty() { return Err("Empty key combination".to_string()); }
+    Ok(keys)
+}
 
-    if keys.is_empty() {
-        return Err("Empty key combination".to_string());
-    }
+/// Whether it is written right.
+pub fn check_key_combination(combination: &str) -> Result<(), String> { keys(combination).map(|_| ()) }
+
+pub fn send_key_combination(combination: &str) -> Result<(), String> {
+    let keys = keys(combination)?;
 
     with_enigo(|enigo| {
         for key in &keys {

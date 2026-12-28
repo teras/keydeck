@@ -1,0 +1,61 @@
+[package]
+name = "keydeck-config"
+version = "2.0.0"
+edition = "2021"
+description = "KeyDeck's window: its pages, buttons, macros and services"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/teras/keydeck"
+authors = ["Panayotis Katsaloulis"]
+publish = false
+
+[lib]
+name = "keydeck_config"
+path = "src/lib.rs"
+
+[[bin]]
+name = "keydeck-config"
+path = "src/main.rs"
+
+[[test]]
+name = "window"
+required-features = ["demo"]
+
+[[test]]
+name = "live"
+required-features = ["demo"]
+
+[features]
+demo = ["keydeck/demo"]
+
+[dependencies]
+keydeck = { path = ".." }
+ialos = { path = "../../../C++/ialos/bindings/rust" }
+indexmap = { version = "2.13", features = ["serde"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "gif", "webp"] }
+resvg = "0.47"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml_ng = "0.10"
+serde_path_to_error = "0.1"
+chrono = "0.4"
+glob = "0.3"
+zip = { version = "8.2", default-features = false, features = ["deflate"] }
+walkdir = "2.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rayon = "1.10"
+x11rb = "0.13"
+zbus = { version = "5", features = ["blocking"] }
+tokio = { version = "1", features = ["rt"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+lnk = "0.5"
+exeico = "0.1"
+image = { version = "0.25", default-features = false, features = ["ico"] }
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+icns = "0.3"
+plist = "1"
+objc2-app-kit = { version = "0.2", features = ["NSWorkspace", "NSRunningApplication"] }

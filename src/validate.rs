@@ -2,8 +2,7 @@
 // Copyright (C) 2025 Panayotis Katsaloulis
 
 use crate::pages::{ButtonConfig, KeyDeckConf, KeyDeckConfLoader};
-use crate::{error_log, info_log, verbose_log, warn_log};
-use keydeck::get_icon_dir;
+use crate::get_icon_dir;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs;
@@ -333,113 +332,20 @@ fn validate_services(conf: &KeyDeckConf, result: &mut ValidationResult) {
     for (service_name, service_config) in services {
         verbose_log!("  Testing service '{}'...", service_name);
 
-        let cmd = &service_config.exec;
-        let timeout = service_config.timeout;
-
-        // Run the command with timeout
-        let output = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(cmd)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn();
-
-        match output {
-            Ok(mut child) => {
-                // Wait for the command with timeout
-                let start = std::time::Instant::now();
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            if status.success() {
-                                let output = child.wait_with_output().unwrap();
-                                let stdout =
-                                    String::from_utf8_lossy(&output.stdout).trim().to_string();
-                                verbose_log!("    ✓ Success: {}", stdout);
-                                result.services_tested.push(ServiceTestResult {
-                                    name: service_name.clone(),
-                                    success: true,
-                                    output: Some(stdout),
-                                    error: None,
-                                });
-                            } else {
-                                let msg = format!(
-                                    "Service '{}' exited with status: {}",
-                                    service_name, status
-                                );
-                                eprintln!("Error: {}", msg);
-                                result.errors.push(ValidationError {
-                                    category: "service".to_string(),
-                                    message: msg.clone(),
-                                });
-                                result.services_tested.push(ServiceTestResult {
-                                    name: service_name.clone(),
-                                    success: false,
-                                    output: None,
-                                    error: Some(msg),
-                                });
-                            }
-                            break;
-                        }
-                        Ok(None) => {
-                            // Still running - check timeout (if specified)
-                            if let Some(timeout_val) = timeout {
-                                if start.elapsed().as_secs_f64() > timeout_val {
-                                    let _ = child.kill();
-                                    let msg = format!(
-                                        "Service '{}' timed out after {}s",
-                                        service_name, timeout_val
-                                    );
-                                    eprintln!("Error: {}", msg);
-                                    result.errors.push(ValidationError {
-                                        category: "service".to_string(),
-                                        message: msg.clone(),
-                                    });
-                                    result.services_tested.push(ServiceTestResult {
-                                        name: service_name.clone(),
-                                        success: false,
-                                        output: None,
-                                        error: Some(msg),
-                                    });
-                                    break;
-                                }
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(100));
-                        }
-                        Err(e) => {
-                            let msg =
-                                format!("Failed to wait for service '{}': {}", service_name, e);
-                            eprintln!("Error: {}", msg);
-                            result.errors.push(ValidationError {
-                                category: "service".to_string(),
-                                message: msg.clone(),
-                            });
-                            result.services_tested.push(ServiceTestResult {
-                                name: service_name.clone(),
-                                success: false,
-                                output: None,
-                                error: Some(msg),
-                            });
-                            break;
-                        }
-                    }
-                }
+        // one without a limit of its own may never end
+        let (output, error) = match crate::services::execute_with_timeout(&service_config.exec, Some(service_config.timeout.unwrap_or(30.0))) {
+            Ok(o) => {
+                verbose_log!("    ✓ Success: {}", o.trim());
+                (Some(o.trim().to_string()), None)
             }
             Err(e) => {
-                let msg = format!("Failed to execute service '{}': {}", service_name, e);
+                let msg = format!("Service '{}': {}", service_name, e);
                 eprintln!("Error: {}", msg);
-                result.errors.push(ValidationError {
-                    category: "service".to_string(),
-                    message: msg.clone(),
-                });
-                result.services_tested.push(ServiceTestResult {
-                    name: service_name.clone(),
-                    success: false,
-                    output: None,
-                    error: Some(msg),
-                });
+                result.errors.push(ValidationError { category: "service".to_string(), message: msg.clone() });
+                (None, Some(msg))
             }
-        }
+        };
+        result.services_tested.push(ServiceTestResult { name: service_name.clone(), success: error.is_none(), output, error });
     }
 }
 
@@ -521,7 +427,9 @@ fn validate_icon_files(conf: &KeyDeckConf, result: &mut ValidationResult, json_o
     }
 
     // Check if icon files exist
+    let varying: Vec<_> = referenced_icons.iter().filter_map(|i| crate::dynamic_params::varying(i)).collect();
     for icon_file in &referenced_icons {
+        if crate::dynamic_params::varying(icon_file).is_some() { continue; } // which file it is, is known only when it runs
         let icon_path = PathBuf::from(&image_dir).join(icon_file);
         if !icon_path.exists() {
             let msg = format!(
@@ -549,7 +457,7 @@ fn validate_icon_files(conf: &KeyDeckConf, result: &mut ValidationResult, json_o
                 if file_type.is_file() {
                     if let Some(filename) = entry.file_name().to_str() {
                         // Check if this icon is referenced in the config
-                        if !referenced_icons.contains(filename) {
+                        if !referenced_icons.contains(filename) && !varying.iter().any(|p| p.is_match(filename)) {
                             unreferenced_icons.push(filename.to_string());
                         }
                     }
@@ -578,6 +486,7 @@ fn validate_icon_files(conf: &KeyDeckConf, result: &mut ValidationResult, json_o
 /// Validates page references (main_page, restore_mode, jump targets)
 fn validate_page_references(conf: &KeyDeckConf, result: &mut ValidationResult, json_output: bool) {
     verbose_log!("Validating page references...");
+    let mut faults = Vec::new();
 
     for (group_name, page_group) in &conf.page_groups {
         // Validate main_page reference
@@ -599,105 +508,105 @@ fn validate_page_references(conf: &KeyDeckConf, result: &mut ValidationResult, j
             }
         }
 
-        // Validate jump action targets in each page
+        // what the actions of each page name
+        let mut check = |actions: &[crate::pages::Action], page: &str, place: &str| {
+            let place = format!("Page group '{group_name}', page '{page}', {place}");
+            Check { macros: conf.macros.as_ref(), pages: &page_group.pages, place, inside: vec![] }.actions(actions, &mut faults);
+        };
         for (page_name, page) in &page_group.pages {
             // Check button actions for jump targets
-            for (button_key, button_config) in &page.buttons {
-                if let crate::pages::ButtonConfig::Detailed(button) = button_config {
-                    if let Some(actions) = &button.actions {
-                        validate_actions_page_refs(
-                            actions,
-                            group_name,
-                            page_name,
-                            button_key,
-                            &page_group.pages,
-                            result,
-                            json_output,
-                        );
-                    }
+            let mut lists: Vec<(String, &Vec<crate::pages::Action>)> = Vec::new();
+            for (key, button) in &page.buttons {
+                let button = match button {
+                    ButtonConfig::Detailed(b) => Some(b),
+                    ButtonConfig::Template(name) => conf.buttons.as_ref().and_then(|b| b.get(name)),
+                };
+                if let Some(a) = button.and_then(|b| b.actions.as_ref()) { lists.push((key.clone(), a)); }
+            }
+            for (key, e) in page.encoders.iter().flatten() {
+                for (what, a) in [("press", &e.press), ("twist_left", &e.twist_left), ("twist_right", &e.twist_right)] {
+                    if let Some(a) = a { lists.push((format!("{key} {what}"), a)); }
                 }
+            }
+            for (key, actions) in lists {
+                check(actions, page_name, &key);
             }
 
             // Check on_tick actions for jump targets
             if let Some(on_tick_actions) = &page.on_tick {
-                validate_actions_page_refs(
-                    on_tick_actions,
-                    group_name,
-                    page_name,
-                    "on_tick",
-                    &page_group.pages,
-                    result,
-                    json_output,
-                );
+                check(on_tick_actions, page_name, "on_tick");
             }
         }
     }
-
-    // Note: Macro validation for page references is complex because:
-    // 1. Macros use raw serde_yaml_ng::Value for actions (not parsed Action enum)
-    // 2. Macros can be called from any page group context
-    // 3. Jump targets in macros are validated at runtime when the macro is executed
-    // So we skip detailed macro jump validation here.
+    for text in std::mem::take(&mut faults) {
+        if !json_output { eprintln!("Error: {}", text.1); }
+        result.errors.push(ValidationError { category: text.0.to_string(), message: text.1 });
+    }
 }
 
-/// Helper to validate action references to pages
-fn validate_actions_page_refs(
-    actions: &[crate::pages::Action],
-    group_name: &str,
-    page_name: &str,
-    location: &str,
-    available_pages: &indexmap::IndexMap<String, crate::pages::Page>,
-    result: &mut ValidationResult,
-    json_output: bool,
-) {
-    for action in actions {
-        match action {
-            crate::pages::Action::Jump { jump: target_page } => {
-                if !available_pages.contains_key(target_page) {
-                    let msg = format!(
-                        "Page group '{}', page '{}', {}: jump action references non-existent page '{}'. Available pages: {:?}",
-                        group_name,
-                        page_name,
-                        location,
-                        target_page,
-                        available_pages.keys().collect::<Vec<_>>()
-                    );
-                    if !json_output {
-                        eprintln!("Error: {}", msg);
+/// Finds what will surely fail when it runs: pages, events, keys and macros that do not exist, in the macros that are called too.
+struct Check<'a> {
+    macros: Option<&'a indexmap::IndexMap<String, crate::pages::Macro>>,
+    pages: &'a indexmap::IndexMap<String, crate::pages::Page>,
+    /// Where, for the message.
+    place: String,
+    /// The macros that it is inside of: one that calls itself is not followed again.
+    inside: Vec<String>,
+}
+
+impl Check<'_> {
+    fn actions(&mut self, actions: &[crate::pages::Action], faults: &mut Vec<(&'static str, String)>) {
+        use crate::pages::Action;
+        for action in actions {
+            let fault = match action {
+                Action::Jump { jump } if !self.pages.contains_key(jump) => Some(("page_reference", format!("jump action references non-existent page '{}'. Available pages: {:?}", jump, self.pages.keys().collect::<Vec<_>>()))),
+                Action::WaitFor { wait_for_event, .. } => crate::event::WaitEventType::from_str(wait_for_event).err().map(|e| ("event", e)),
+                Action::Key { key } => crate::platform::check_key_combination(key).err().map(|e| ("key", format!("key '{key}': {e}"))),
+                Action::Macro(call) if !self.inside.contains(&call.name) => match crate::pages::expand_macro(self.macros, call) {
+                    Ok(inner) => {
+                        self.inside.push(call.name.clone());
+                        self.actions(&inner, faults);
+                        self.inside.pop();
+                        None
                     }
-                    result.errors.push(ValidationError {
-                        category: "page_reference".to_string(),
-                        message: msg,
-                    });
+                    Err(e) => Some(("macro", e)),
+                },
+                Action::Try { try_actions, else_actions } => {
+                    self.actions(try_actions, faults);
+                    self.actions(else_actions.as_deref().unwrap_or_default(), faults);
+                    None
                 }
+                Action::And { and_actions: inner } | Action::Or { or_actions: inner } => { self.actions(inner, faults); None }
+                Action::Not { not_action } => { self.actions(std::slice::from_ref(not_action), faults); None }
+                _ => None,
+            };
+            if let Some((kind, what)) = fault {
+                let inside: String = self.inside.iter().map(|m| format!(", macro '{m}'")).collect();
+                faults.push((kind, format!("{}{}: {}", self.place, inside, what)));
             }
-            crate::pages::Action::Try {
-                try_actions,
-                else_actions,
-            } => {
-                // Recursively validate try and else blocks
-                validate_actions_page_refs(
-                    try_actions,
-                    group_name,
-                    page_name,
-                    location,
-                    available_pages,
-                    result,
-                    json_output,
-                );
-                if let Some(else_acts) = else_actions {
-                    validate_actions_page_refs(
-                        else_acts,
-                        group_name,
-                        page_name,
-                        location,
-                        available_pages,
-                        result,
-                        json_output,
-                    );
-                }
-            }
-            _ => {} // Other actions don't reference pages
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_cannot_run_is_found() {
+        let conf: KeyDeckConf = serde_yaml_ng::from_str("
+macros:
+  far: {params: {to: Main}, actions: [{jump: '${to}'}, {macro: far}]}
+  odd: {actions: [{try: [{wait_for: timer}]}]}
+default:
+  Main:
+    button1: {actions: [{macro: far, to: Nowhere}, {macro: far}, {macro: odd}, {macro: gone}]}
+    button2: {actions: [{key: LCtrl+Nokey}, {key: LCtrl+a}, {wait_for: focus}, {not: {jump: Away}}]}
+").unwrap();
+        let mut r = ValidationResult { success: true, config_path: String::new(), summary: None, errors: vec![], warnings: vec![], unreferenced_icons: vec![], services_tested: vec![] };
+        validate_page_references(&conf, &mut r, true);
+        let all: Vec<_> = r.errors.iter().map(|e| e.message.as_str()).collect();
+        for want in ["'Nowhere'", "'timer'", "'gone'", "Nokey", "'Away'"] { assert!(all.iter().any(|m| m.contains(want)), "{want} in {all:#?}"); }
+        assert_eq!(all.len(), 5, "{all:#?}");
     }
 }

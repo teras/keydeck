@@ -26,6 +26,25 @@ pub type ResolvedTemplate = (
     Option<IndexMap<String, crate::pages::Encoder>>,
 );
 
+/// The actions of a macro that is called: its parameters, over their defaults, written in place of `${name}`.
+pub fn expand_macro(macros: Option<&IndexMap<String, Macro>>, call: &MacroCall) -> Result<Vec<Action>, String> {
+    let def = macros.and_then(|m| m.get(&call.name)).ok_or_else(|| format!("Macro '{}' not found", call.name))?;
+    let mut params = def.params.clone().unwrap_or_default();
+    params.extend(call.params.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let mut actions = def.actions.clone();
+    write_params(&mut actions, &params);
+    serde_yaml_ng::from_value(actions).map_err(|e| format!("Failed to parse macro '{}' actions after parameter substitution: {}", call.name, e))
+}
+
+fn write_params(value: &mut serde_yaml_ng::Value, params: &IndexMap<String, String>) {
+    match value {
+        serde_yaml_ng::Value::String(s) => for (key, val) in params { *s = s.replace(&format!("${{{key}}}"), val); },
+        serde_yaml_ng::Value::Sequence(items) => for item in items { write_params(item, params); },
+        serde_yaml_ng::Value::Mapping(map) => for (_, v) in map { write_params(v, params); },
+        _ => {}
+    }
+}
+
 pub struct KeyDeckConfLoader;
 
 impl KeyDeckConfLoader {
@@ -158,7 +177,7 @@ impl KeyDeckConfLoader {
         })?;
 
         // If the file is empty, use default config
-        let mut conf: KeyDeckConf = if data.trim().is_empty() {
+        let conf: KeyDeckConf = if data.trim().is_empty() {
             KeyDeckConf::default()
         } else {
             let deserializer = serde_yaml_ng::Deserializer::from_str(&data);
@@ -173,8 +192,15 @@ impl KeyDeckConfLoader {
             })?
         };
 
+        Self::resolve(conf)
+    }
+
+    /// Checks a configuration and puts into each page what it inherits.
+    pub fn resolve(mut conf: KeyDeckConf) -> Result<KeyDeckConf, String> {
+        let path = get_default_config_path();
+
         // Validate tick_time is within range (1-60 seconds)
-        if conf.tick_time < 1.0 || conf.tick_time > 60.0 {
+        if !(1.0..=60.0).contains(&conf.tick_time) {
             return Err(format!(
                 "Error: tick_time must be between 1 and 60 seconds\nCurrent value: {}\n\nPlease update your config file at {}",
                 conf.tick_time,
@@ -207,7 +233,8 @@ impl KeyDeckConfLoader {
                 if let Some(template_names) = &page.inherits {
                     let templates_map = conf.templates.as_ref().unwrap_or(&empty_templates);
 
-                    for template_name in template_names {
+                    // the last one first: what it has, the ones before it do not give
+                    for template_name in template_names.iter().rev() {
                         let mut visited = Vec::new();
                         match Self::resolve_template_recursive(
                             template_name,

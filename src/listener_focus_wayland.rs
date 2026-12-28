@@ -3,7 +3,6 @@
 
 use crate::event::DeviceEvent;
 use crate::kwin_script::KWinScriptClient;
-use crate::{error_log, verbose_log};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;

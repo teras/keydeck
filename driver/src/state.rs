@@ -1,5 +1,5 @@
 use std::{
-    iter::zip,
+    cell::Cell,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -45,7 +45,16 @@ impl DeviceStateReader {
         timeout: Option<Duration>,
         process_input: impl Fn(u8, u8) -> Result<DeviceInput, MirajazzError>,
     ) -> Result<Vec<DeviceStateUpdate>, MirajazzError> {
-        let input = self.device.read_input(timeout, process_input)?;
+        // A report is of one key, but it comes as all of them with that one alone: which one it is, is asked as if it were pressed.
+        let at = Cell::new(None);
+        let input = self.device.read_input(timeout, |key, state| {
+            if key != 0 || state != 0 {
+                if let Ok(DeviceInput::ButtonStateChange(v) | DeviceInput::EncoderStateChange(v)) = process_input(key, 1) {
+                    at.set(v.iter().position(|b| *b));
+                }
+            }
+            process_input(key, state)
+        })?;
 
         let mut my_states = self.states.lock()?;
 
@@ -53,45 +62,29 @@ impl DeviceStateReader {
 
         match input {
             DeviceInput::ButtonStateChange(buttons) => {
-                for (index, (their, mine)) in
-                    zip(buttons.iter(), my_states.buttons.iter()).enumerate()
-                {
-                    if !self.device.supports_both_states() {
-                        if *their {
-                            updates.push(DeviceStateUpdate::ButtonDown(index as u8));
-                            updates.push(DeviceStateUpdate::ButtonUp(index as u8));
-                        }
-                    } else if their != mine {
-                        if *their {
-                            updates.push(DeviceStateUpdate::ButtonDown(index as u8));
-                        } else {
-                            updates.push(DeviceStateUpdate::ButtonUp(index as u8));
-                        }
+                if self.device.supports_both_states() {
+                    for (i, down) in changes(&mut my_states.buttons, &buttons, at.get()) {
+                        updates.push(if down { DeviceStateUpdate::ButtonDown(i) } else { DeviceStateUpdate::ButtonUp(i) });
+                    }
+                } else {
+                    for i in (0..buttons.len()).filter(|i| buttons[*i]) {
+                        updates.push(DeviceStateUpdate::ButtonDown(i as u8));
+                        updates.push(DeviceStateUpdate::ButtonUp(i as u8));
                     }
                 }
-
-                my_states.buttons = buttons;
             }
 
             DeviceInput::EncoderStateChange(encoders) => {
-                for (index, (their, mine)) in
-                    zip(encoders.iter(), my_states.encoders.iter()).enumerate()
-                {
-                    if !self.device.supports_both_encoder_states() {
-                        if *their {
-                            updates.push(DeviceStateUpdate::EncoderDown(index as u8));
-                            updates.push(DeviceStateUpdate::EncoderUp(index as u8));
-                        }
-                    } else if *their != *mine {
-                        if *their {
-                            updates.push(DeviceStateUpdate::EncoderDown(index as u8));
-                        } else {
-                            updates.push(DeviceStateUpdate::EncoderUp(index as u8));
-                        }
+                if self.device.supports_both_encoder_states() {
+                    for (i, down) in changes(&mut my_states.encoders, &encoders, at.get()) {
+                        updates.push(if down { DeviceStateUpdate::EncoderDown(i) } else { DeviceStateUpdate::EncoderUp(i) });
+                    }
+                } else {
+                    for i in (0..encoders.len()).filter(|i| encoders[*i]) {
+                        updates.push(DeviceStateUpdate::EncoderDown(i as u8));
+                        updates.push(DeviceStateUpdate::EncoderUp(i as u8));
                     }
                 }
-
-                my_states.encoders = encoders;
             }
 
             DeviceInput::EncoderTwist(twist) => {
@@ -107,5 +100,33 @@ impl DeviceStateReader {
         drop(my_states);
 
         Ok(updates)
+    }
+}
+
+/// What changed, taken into `mine`: the one that the report is about, the others being held or not as they were; of a report of
+/// none, all of them.
+fn changes(mine: &mut [bool], their: &[bool], at: Option<usize>) -> Vec<(u8, bool)> {
+    let mut out = vec![];
+    for i in 0..mine.len().min(their.len()) {
+        if at.is_none_or(|a| a == i) && mine[i] != their[i] {
+            mine[i] = their[i];
+            out.push((i as u8, their[i]));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changes;
+
+    #[test]
+    fn two_held_at_once() {
+        let mut mine = [false; 3];
+        assert_eq!(changes(&mut mine, &[true, false, false], Some(0)), [(0, true)]);
+        assert_eq!(changes(&mut mine, &[false, true, false], Some(1)), [(1, true)], "the first stays down");
+        assert_eq!(changes(&mut mine, &[false, false, false], Some(0)), [(0, false)], "and goes alone");
+        assert_eq!(changes(&mut mine, &[false, false, false], Some(2)), []);
+        assert_eq!(changes(&mut mine, &[false; 3], None), [(1, false)], "a report of none");
     }
 }

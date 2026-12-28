@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025 Panayotis Katsaloulis
 
-#[allow(unused_imports)]
-use crate::warn_log;
 use image::DynamicImage;
 use std::fmt;
 use std::sync::Arc;
@@ -151,8 +149,7 @@ pub trait KeydeckDevice: Send + Sync {
     /// Ensure the device connection is live, honoring any reconnect backoff.
     /// Returns true when the device is ready for I/O this cycle, false when the
     /// caller should skip all work (never yet opened, or waiting out a backoff
-    /// window after a failed open). Default: always ready — for devices without
-    /// lazy reconnect (e.g. Elgato, which opens eagerly).
+    /// window after a failed open). Default: always ready.
     fn ensure_connected(&self) -> bool {
         true
     }

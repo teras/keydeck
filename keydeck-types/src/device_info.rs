@@ -3,7 +3,7 @@
 
 use serde::{Serialize, Deserialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub device_id: String,
     pub serial: String,
@@ -21,21 +21,21 @@ pub struct DeviceInfo {
     pub is_visual: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ButtonLayout {
     pub rows: u8,
     pub columns: u8,
     pub total: u8,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ButtonImage {
     pub width: usize,
     pub height: usize,
     pub format: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LcdStrip {
     pub width: usize,
     pub height: usize,

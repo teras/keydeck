@@ -14,7 +14,6 @@
 //! record the event sender for `run_main_thread` to use.
 
 use crate::event::DeviceEvent;
-use crate::verbose_log;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -72,7 +71,7 @@ pub fn spawn_focus_listener(tx: &Sender<DeviceEvent>, _active: &Arc<AtomicBool>)
 pub fn spawn_sleep_listener(
     tx: &Sender<DeviceEvent>,
     _active: &Arc<AtomicBool>,
-    _should_reset: &Arc<AtomicBool>,
+    _known: &crate::listener_device::KnownDevices,
 ) {
     *SLEEP_TX.lock().unwrap() = Some(tx.clone());
 }

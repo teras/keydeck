@@ -96,7 +96,7 @@ mod linux_glue {
     use std::sync::Arc;
 
     pub use crate::focus_property::set_focus;
-    pub use crate::keyboard::{send_key_combination, send_string};
+    pub use crate::keyboard::{check_key_combination, send_key_combination, send_string};
 
     pub fn spawn_focus_listener(tx: &Sender<DeviceEvent>, active: &Arc<AtomicBool>) {
         crate::listener_focus::listener_focus(tx, active);
@@ -129,6 +129,35 @@ mod linux_glue {
 #[cfg(target_os = "linux")]
 pub use linux_glue::*;
 
+/// A command of the system's shell. On Windows no console opens for it, and its quotes stay as they are written.
+pub fn shell_command(command: &str) -> std::process::Command {
+    let (program, flag) = exec_shell();
+    in_shell(program, flag, command)
+}
+
+/// The same for a service: bash, except on Windows.
+pub fn service_command(command: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut c = if cfg!(windows) { shell_command(command) } else { in_shell("bash", "-c", command) };
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0); // so that all of it can be ended
+    c
+}
+
+fn in_shell(program: &str, flag: &str, command: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(program);
+    c.arg(flag);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.raw_arg(command).creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    c.arg(command);
+    c
+}
+
 // ---------------------------------------------------------------------------
 // Windows / macOS backends
 //
@@ -144,7 +173,7 @@ pub mod keymap;
 mod reload;
 
 #[cfg(not(target_os = "linux"))]
-pub use keymap::{send_key_combination, send_string};
+pub use keymap::{check_key_combination, send_key_combination, send_string};
 
 #[cfg(not(target_os = "linux"))]
 pub fn spawn_control_listener(

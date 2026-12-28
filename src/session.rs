@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025 Panayotis Katsaloulis
 
-use crate::{detail_log, error_log};
 use std::env;
 use std::fs;
 use std::process::Command;

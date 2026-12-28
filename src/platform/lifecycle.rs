@@ -115,7 +115,7 @@ mod imp {
     const UNIT: &str = "keydeck.service";
 
     fn service_path() -> io::Result<PathBuf> {
-        let dir = keydeck::get_config_dir()
+        let dir = crate::get_config_dir()
             .parent()
             .map(|p| p.join("systemd/user"))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cannot locate ~/.config"))?;
@@ -296,6 +296,17 @@ mod imp {
         Ok(0)
     }
 
+    /// What this process reads and writes stays its own. The server would keep the pipes of whoever runs this open, and the
+    /// window, that reads them to their end, would wait for as long as the server lives.
+    fn keep_own_streams() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
+        for h in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
+            // SAFETY: a flag of this process's own handles; one that is not there is only an error
+            let _ = unsafe { SetHandleInformation(HANDLE(h), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+        }
+    }
+
     /// Spawns a detached `keydeck --server`. There is no user-level service
     /// manager on Windows, so the daemon runs as a plain background process.
     fn start() -> io::Result<i32> {
@@ -308,7 +319,7 @@ mod imp {
         // config UI can tail it (Windows has no per-service journal). The file
         // is truncated on each explicit start. If it cannot be opened, fall
         // back to discarding output rather than failing to start.
-        let log = keydeck::get_log_path();
+        let log = crate::get_log_path();
         if let Some(parent) = log.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -319,6 +330,7 @@ mod imp {
             },
             Err(_) => (Stdio::null(), Stdio::null()),
         };
+        keep_own_streams();
         Command::new(&exe)
             .arg("--server")
             .stdin(Stdio::null())
@@ -407,7 +419,7 @@ mod imp {
         // Capture the daemon's stdout/stderr to a log file so the config UI can
         // tail it (macOS has no per-service journal). launchd opens these paths
         // before exec, so the directory must already exist.
-        let log = keydeck::get_log_path();
+        let log = crate::get_log_path();
         if let Some(parent) = log.parent() {
             fs::create_dir_all(parent)?;
         }

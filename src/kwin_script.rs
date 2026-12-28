@@ -103,11 +103,11 @@ impl CallbackHandler {
     }
 
     async fn window_activated(&self, data: &str) {
-        let parts: Vec<&str> = data.split('|').collect();
-        if parts.len() >= 2 {
+        // the class is after the last one: a title may have it too
+        if let Some((title, class)) = data.rsplit_once('|') {
             let info = WindowInfo {
-                title: parts[0].to_string(),
-                class: parts[1].to_string(),
+                title: title.to_string(),
+                class: class.to_string(),
             };
             let channels = LISTENER_CHANNELS.read().unwrap();
             if let Some(sender) = channels.get(LISTENER_METHOD_NAME) {
@@ -208,6 +208,20 @@ impl KWinScriptClient {
         let _ = fs::remove_file(&listener_file);
     }
 
+    /// One script that is run once and answers by itself (the list of the windows): loaded as the others are.
+    pub fn run_once(conn: &zbus::blocking::Connection, script_path: &str, name: &str) -> Result<(), String> {
+        let (_, node) = Loader { conn, temp_dir: &std::env::temp_dir() }.load_script_deterministic(script_path, name).map_err(|e| e.to_string())?;
+        Loader { conn, temp_dir: &std::env::temp_dir() }.kwin_call(&node, "org.kde.kwin.Script", "run", &()).map(|_| ()).map_err(|e| e.to_string())
+    }
+    fn loader(&self) -> Loader<'_> { Loader { conn: &self.conn, temp_dir: &self.temp_dir } }
+    fn kwin_call<B: serde::Serialize + zbus::zvariant::DynamicType>(&self, path: &str, interface: &str, method: &str, body: &B) -> Result<zbus::Message, Error> { self.loader().kwin_call(path, interface, method, body) }
+    fn load_script_deterministic(&self, script_path: &str, name: &str) -> Result<(i32, String), Error> { self.loader().load_script_deterministic(script_path, name) }
+}
+
+/// Loads scripts into KWin over a connection.
+struct Loader<'a> { conn: &'a zbus::blocking::Connection, temp_dir: &'a std::path::Path }
+
+impl Loader<'_> {
     /// Call a KWin D-Bus method and deserialize the response
     fn kwin_call<B: serde::Serialize + zbus::zvariant::DynamicType>(
         &self,
@@ -351,6 +365,9 @@ impl KWinScriptClient {
         result
     }
 
+}
+
+impl KWinScriptClient {
     /// Escape a string for safe interpolation inside a JS double-quoted string literal.
     /// A window title/class containing `"`, `\`, or a newline would otherwise break the
     /// generated script — and a KWin JS syntax error makes `run()` report success while

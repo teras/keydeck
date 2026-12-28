@@ -2,11 +2,11 @@
 // Copyright (C) 2025 Panayotis Katsaloulis
 
 use crate::context::{new_context_vars, ContextVars};
-use crate::device_manager::find_device_by_serial;
+use crate::decks::find_device_by_serial;
 use crate::event::DeviceEvent;
 use crate::konsole::KonsoleResolver;
 use crate::listener_device::{
-    forget_device, listener_device, new_known_devices,
+    forget_all_devices, forget_device, listener_device, new_known_devices,
 };
 use crate::listener_tick::listener_tick;
 use crate::platform;
@@ -15,9 +15,8 @@ use crate::lock::{cleanup_lock, ensure_lock};
 use crate::paged_device::{DaemonServices, DeviceConf, PagedDevice};
 use crate::pages::KeyDeckConfLoader;
 use crate::services::new_services_state;
-use crate::{detail_log, error_log, info_log, verbose_log};
 use indexmap::IndexMap;
-use keydeck::get_icon_dir;
+use crate::get_icon_dir;
 use keydeck_types::pages::Pages;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -89,6 +88,7 @@ pub fn start_server() {
     info_log!("Starting KeyDeck Server");
 
     // Keep any installed terminal integration's watcher in sync with this binary.
+    #[cfg(not(feature = "demo"))]
     crate::integrations::refresh_installed();
 
     // Configuration - now reloadable via SIGHUP using Arc
@@ -120,6 +120,10 @@ pub fn start_server() {
     // External context variables (set via `keydeck --set`). Independent of the config
     // file, so it is created once and survives reloads.
     let context_vars: ContextVars = new_context_vars();
+    #[cfg(unix)]
+    crate::listener_context::values_are_in(&services_state, &context_vars);
+    #[cfg(feature = "demo")]
+    crate::virtual_device::listen(&tx);
 
     // Handed to every device and unaffected by reloads.
     let daemon_services = DaemonServices {
@@ -147,8 +151,10 @@ pub fn start_server() {
         pull_triggers.extend(konsole.as_pull_trigger());
     }
 
+    #[cfg(not(feature = "demo"))]
     platform::spawn_sleep_listener(&tx, &still_active.clone(), &known_devices);
     listener_device(&tx, &still_active.clone(), &known_devices);
+    #[cfg(not(feature = "demo"))]
     platform::spawn_focus_listener(&tx, &still_active.clone());
     platform::spawn_control_listener(&tx, &still_active.clone());
     platform::spawn_context_listener(&tx, &still_active.clone());
@@ -278,6 +284,8 @@ pub fn start_server() {
                     }
                 };
                 if changed {
+                    #[cfg(unix)]
+                    crate::listener_context::value_changed();
                     for device in devices.values() {
                         device.focus_changed(&current_class, &current_title, false);
                     }
@@ -383,6 +391,8 @@ pub fn start_server() {
                 // Create new services state and active flag
                 services_state = new_services_state();
                 services_active = Arc::new(AtomicBool::new(true));
+                #[cfg(unix)]
+                crate::listener_context::values_are_in(&services_state, &context_vars);
 
                 // Update all connected devices with new configuration
                 info_log!(
@@ -415,6 +425,7 @@ pub fn start_server() {
                 still_active.store(false, std::sync::atomic::Ordering::Relaxed);
 
                 // Platform-specific cleanup before exiting (e.g. KWin scripts on Wayland).
+                #[cfg(not(feature = "demo"))]
                 platform::on_exit_cleanup();
 
                 cleanup_lock();
@@ -433,11 +444,22 @@ pub fn start_server() {
                 } else {
                     verbose_log!("Waking up");
                 }
+                // found again when it wakes; what was opened while it was falling asleep is dead by then
+                for (_, device) in devices.drain() {
+                    device.terminate();
+                }
+                forget_all_devices(&known_devices);
             }
-            ref message @ DeviceEvent::TimerComplete { ref sn } => {
-                // Dispatch wait event to the specific device waiting for this timer
-                dispatch_wait_event(message, &devices);
+            DeviceEvent::TimerComplete { sn, id } => {
+                if let Some(device) = devices.get(&sn) {
+                    device.timer_ended(id);
+                }
                 verbose_log!("Timer completed for device {}", sn);
+            }
+            DeviceEvent::PageShown { sn } => {
+                if let Some(device) = devices.get(&sn) {
+                    device.check_pending_event(&crate::event::WaitEventType::Page);
+                }
             }
             DeviceEvent::SetBrightness { sn, brightness } => {
                 if let Some(device) = devices.get(&sn) {

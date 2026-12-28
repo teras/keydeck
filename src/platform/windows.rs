@@ -7,7 +7,6 @@
 //! `platform::reload`).
 
 use crate::event::{send, DeviceEvent};
-use crate::{error_log, verbose_log};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -23,11 +22,12 @@ use windows::Win32::System::Power::RegisterSuspendResumeNotification;
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_MOUSE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GetForegroundWindow,
-    GetMessageW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-    RegisterClassW, SetForegroundWindow, TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE,
-    HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_POWERBROADCAST, WNDCLASSW,
+    GetMessageW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    RegisterClassW, SetForegroundWindow, ShowWindow, TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE,
+    HWND_MESSAGE, MSG, SW_RESTORE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_POWERBROADCAST, WNDCLASSW,
 };
 
 // Power-broadcast event codes (from WinUser.h; not re-exported by the
@@ -147,6 +147,22 @@ unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     TRUE
 }
 
+/// Windows lets only the process of the last input bring a window to the front; for any other it flashes the window's
+/// button in the taskbar. An input that does nothing makes that process this one, as PowerToys does it.
+fn to_front(hwnd: HWND) -> bool {
+    let nothing = INPUT {
+        r#type: INPUT_MOUSE,
+        ..Default::default()
+    };
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        SendInput(&[nothing], std::mem::size_of::<INPUT>() as i32);
+        SetForegroundWindow(hwnd).as_bool()
+    }
+}
+
 /// Activates a window matching `class` (process name) and/or `title`.
 ///
 /// Matching mirrors the Linux backend: substring, case-insensitive; when the
@@ -191,10 +207,11 @@ pub fn set_focus(class: &String, title: &String) -> Result<(), String> {
         };
 
         if matches {
-            unsafe {
-                let _ = SetForegroundWindow(hwnd);
-            }
-            return Ok(());
+            return if to_front(hwnd) {
+                Ok(())
+            } else {
+                Err(format!("Windows did not let '{wtitle}' come to the front"))
+            };
         }
     }
 
@@ -238,7 +255,7 @@ unsafe extern "system" fn power_wndproc(
 pub fn spawn_sleep_listener(
     tx: &Sender<DeviceEvent>,
     active: &Arc<AtomicBool>,
-    _should_reset: &Arc<AtomicBool>,
+    _known: &crate::listener_device::KnownDevices,
 ) {
     *SLEEP_TX.lock().unwrap() = Some(tx.clone());
     let active = active.clone();

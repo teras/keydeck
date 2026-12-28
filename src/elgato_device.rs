@@ -2,15 +2,13 @@
 // Copyright (C) 2025 Panayotis Katsaloulis
 
 use crate::device_trait::{DeviceError, DeviceReader, DeviceStateUpdate, KeydeckDevice};
-#[allow(unused_imports)]
-use crate::{error_log, verbose_log};
 use elgato_streamdeck::info::Kind;
 use elgato_streamdeck::{DeviceStateReader, StreamDeck};
 use hidapi::HidApi;
 use image::DynamicImage;
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct ElgatoDevice {
     pub(crate) hid_api: Arc<HidApi>,
@@ -18,6 +16,7 @@ pub struct ElgatoDevice {
     pub serial: String,
     device_id: String,
     pub(crate) deck: RefCell<Option<Arc<StreamDeck>>>,
+    backoff: RefCell<crate::mirajazz_device::ConnectBackoff>,
     pub(crate) reader: RefCell<Option<Arc<DeviceStateReader>>>,
     enabled: bool,
 }
@@ -43,6 +42,7 @@ impl ElgatoDevice {
             serial,
             device_id,
             deck: RefCell::new(None),
+            backoff: RefCell::default(),
             reader: RefCell::new(None),
             enabled: true,
         }
@@ -61,34 +61,30 @@ impl ElgatoDevice {
     // across threads. The atomic refcount is therefore load-bearing; swapping in
     // `Rc` as the lint suggests would race on the count with nothing to catch it.
     #[allow(clippy::arc_with_non_send_sync)]
-    pub fn get_deck(&self) -> Arc<StreamDeck> {
-        self.deck
-            .borrow_mut()
-            .get_or_insert_with(|| {
-                Arc::new(
-                    StreamDeck::connect(&self.hid_api, self.kind, &self.serial).unwrap_or_else(
-                        |e| {
-                            error_log!(
-                                "Failed to connect to Stream Deck device '{}': {}",
-                                self.serial,
-                                e
-                            );
-                            error_log!("This may be due to:");
-                            error_log!("  - Device was unplugged");
-                            error_log!("  - Insufficient USB permissions");
-                            error_log!("  - Device busy/in use by another process");
-                            panic!("Cannot continue without device connection");
-                        },
-                    ),
-                )
-            })
-            .clone()
+    pub fn get_deck(&self) -> Result<Arc<StreamDeck>, String> {
+        if let Some(d) = self.deck.borrow().as_ref() { return Ok(d.clone()); }
+        // one that cannot be opened (no permission, busy) is not tried at each tick
+        let now = Instant::now();
+        if !self.backoff.borrow().may_attempt(now) { return Err(format!("Stream Deck '{}' waits to be opened again", self.serial)); }
+        match StreamDeck::connect(&self.hid_api, self.kind, &self.serial) {
+            Ok(d) => {
+                self.backoff.borrow_mut().reset();
+                Ok(self.deck.borrow_mut().insert(Arc::new(d)).clone())
+            }
+            Err(e) => {
+                let e = format!("Failed to connect to Stream Deck '{}': {e}", self.serial);
+                let mut b = self.backoff.borrow_mut();
+                if b.failures == 0 { error_log!("{e} (unplugged, without the USB permission, or used by another program)"); }
+                b.record_failure(now);
+                Err(e)
+            }
+        }
     }
 
     pub fn get_reader_arc(&self) -> Arc<DeviceStateReader> {
         // Borrow mutably to check or initialize `reader`
         if self.reader.borrow().is_none() {
-            let deck = self.get_deck();
+            let deck = self.get_deck().expect("ensure_connected is asked before the reader");
             // Borrow mutably and set `reader`
             *self.reader.borrow_mut() = Some(deck.get_reader());
         }
@@ -102,14 +98,14 @@ impl ElgatoDevice {
     }
 
     pub fn reset(&self) -> Result<(), String> {
-        let deck = self.get_deck();
+        let deck = self.get_deck()?;
         verbose_log!("Resetting device '{}'", self.serial);
         deck.reset()
             .map_err(|e| format!("Failed to reset device '{}': {}", self.serial, e))
     }
 
     pub fn clear_button_image(&self, button_idx: u8) -> Result<(), String> {
-        let deck = self.get_deck();
+        let deck = self.get_deck()?;
         verbose_log!(
             "Clearing button image on device '{}' from button {}",
             self.serial,
@@ -124,7 +120,7 @@ impl ElgatoDevice {
     }
 
     pub fn set_button_image(&self, button_idx: u8, image: DynamicImage) -> Result<(), String> {
-        let deck = self.get_deck();
+        let deck = self.get_deck()?;
         verbose_log!(
             "Setting button image on device '{}' to button {}",
             self.serial,
@@ -139,14 +135,14 @@ impl ElgatoDevice {
     }
 
     pub fn flush(&self) -> Result<(), String> {
-        let deck = self.get_deck();
+        let deck = self.get_deck()?;
         verbose_log!("Flushing device '{}'", self.serial);
         deck.flush()
             .map_err(|e| format!("Failed to flush device '{}': {}", self.serial, e))
     }
 
     pub fn set_brightness(&self, brightness: u8) -> Result<(), String> {
-        let deck = self.get_deck();
+        let deck = self.get_deck()?;
         verbose_log!(
             "Setting brightness {} on device '{}'",
             brightness,
@@ -161,7 +157,7 @@ impl ElgatoDevice {
     }
 
     pub fn clear_all_button_images(&self) -> Result<(), String> {
-        let deck = self.get_deck();
+        let deck = self.get_deck()?;
         verbose_log!("Cleared all button images on device '{}'", self.serial);
         deck.clear_all_button_images().map_err(|e| {
             format!(
@@ -243,7 +239,7 @@ impl KeydeckDevice for ElgatoDevice {
     }
 
     fn firmware_version(&self) -> Result<String, DeviceError> {
-        let deck = self.get_deck();
+        let deck = self.get_deck().map_err(DeviceError::from)?;
         deck.firmware_version().map_err(|e| {
             DeviceError::LibraryError(format!("Failed to get firmware version: {}", e))
         })
@@ -303,6 +299,10 @@ impl KeydeckDevice for ElgatoDevice {
         Arc::new(ElgatoDeviceReader {
             reader: self.get_reader_arc(),
         })
+    }
+
+    fn ensure_connected(&self) -> bool {
+        self.get_deck().is_ok()
     }
 
     // Lifecycle methods use default no-op implementations from trait

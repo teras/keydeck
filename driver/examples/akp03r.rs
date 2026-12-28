@@ -1,7 +1,7 @@
 use std::{process::exit, sync::Arc, time::Duration};
 
 use image::open;
-use mirajazz::{
+use mirajazz_json::{
     device::{list_devices, new_hidapi, Device},
     types::{DeviceInput, ImageFormat, ImageMirroring, ImageMode, ImageRotation},
 };
@@ -35,7 +35,7 @@ fn main() {
         println!("Connecting to {:04X}:{:04X}, {}", vid, pid, serial);
 
         // Connect to the device
-        let device = Device::connect(&hidapi, vid, pid, &serial, true, false, 9, 3)
+        let device = Device::connect(&hidapi, vid, pid, &serial, 2, false, 9, 3)
             .expect("Failed to connect");
         // Print out some info from the device
         println!(

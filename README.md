@@ -1,91 +1,58 @@
-# 🎮 KeyDeck
+# KeyDeck
 
-> Stream Deck & friends for Linux - Button magic awaits! ✨
+Stream Decks and their like, on Linux first (macOS and Windows too): pages, templates, macros, services, buttons that
+show the time or the processor's load, pages that come by themselves with the window in focus.
 
-Whether you rock an Elgato Stream Deck, a budget-friendly Mirabox, or any button-filled friend in between, KeyDeck makes them all shine on Linux. Press buttons, trigger magic, and automate your way to glory! 🚀
+Two programs, as the one before it had:
 
-## ✨ What's This?
+- `keydeck`, the server. The system runs it (systemd, launchd, Windows' start), and it has the decks. It is the earlier one, with the
+  faults mended that a review of it found.
+- `keydeck-config`, the window. It was a Tauri application, a page of JavaScript in a web view over a Rust half; it is one native
+  program now, over Ialos, whose repository is looked for in `../../C++/ialos`. It never opens a deck. What becomes of the server is nothing to it, and the other way round.
 
-KeyDeck is a lightweight daemon that makes your Elgato Stream Deck and compatible macro pads work beautifully on Linux. It comes with:
+## How it is made
 
-- **keydeck** - The daemon that runs in the background doing all the heavy lifting
-- **keydeck-config** - A friendly GUI to configure your buttons and make them do cool stuff
+| | |
+|---|---|
+| `src/main.rs`, `src/server.rs` | the server: its command line; its loop, events in, pictures and actions out |
+| `src/paged_device.rs` | a deck's pages and what their buttons do |
+| `src/render.rs` | how a button looks: the same on the deck and on the window's grid |
+| `src/platform/` | each system's part, and the service (`keydeck --daemon`) |
+| `src/listener_context.rs` | the socket: `--set`, and `watch`, by which the window hears the values that buttons show |
+| `config/src/lib.rs`, `config/src/model.rs` | the window; all that it does to a configuration, without a window |
+| `config/src/server.rs` | the server as the window sees it: `keydeck` run as a command, and its socket |
+| `config/src/store.rs` | the configuration's file: checked, then replaced whole; ten earlier ones are kept |
+| `keydeck-types/`, `driver/` | the configuration's types; the driver of Mirabox and Ajazz decks (MPL-2.0) |
 
-## 🚀 Quick Start
+`Configuration.md` tells what may be in the configuration.
 
-### Installation
+## What is safer than before
 
-**Download the latest release:**
-1. Head over to [Releases](https://github.com/teras/keydeck/releases)
-2. Grab the `keydeck-{version}-linux.zip` file
-3. Unzip it:
-   ```bash
-   unzip keydeck-*-linux.zip
-   ```
-4. Install the binaries:
-   ```bash
-   sudo cp keydeck keydeck-config /usr/local/bin/
-   sudo chmod +x /usr/local/bin/keydeck /usr/local/bin/keydeck-config
-   ```
+- No web view, no HTML, no JSON between the two halves of the window: a value of the wrong kind does not compile.
+- A configuration that the server cannot run is refused before it is written, and said why. The file is replaced whole.
+- Colours that name each other, a macro that calls itself, a wrong time format, a press effect larger than the button: each
+  was the daemon's end, and is an error in the log.
+- A backup is unpacked beside the configuration and looked at before anything is replaced; names that lead out of its folder
+  are refused.
+- The socket is open to the user alone. An icon is made into a PNG, and is taken only when it can be drawn.
 
-### Running
+## Packages
 
-⚠️ **Important:** Both `keydeck` and `keydeck-config` must be installed in the same directory (like `/usr/local/bin/`) for everything to work properly!
+    ./build.sh app                  # dist/keydeck and dist/keydeck-config, built in a container for every Linux from glibc 2.28 (2018) on
+    ./build.sh windows              # the same two for Windows, in a container with MinGW-w64
+    ./build.sh install              # into the ~/Works/System/bin pool; a service that runs starts again with it
+    packaging/macos.sh 2.0.0        # on a Mac: KeyDeck.app with both, in a .dmg, signed and notarized; --local: for that Mac alone
 
-Once installed, just launch the configurator:
-```bash
-keydeck-config
-```
+`.github/workflows/keydeck-release.yml` makes all three systems' packages from a tag `v2.0.0`.
 
-The UI will automatically handle starting and managing the daemon for you. No need to manually run `keydeck` - the config app has your back!
+## Tests
 
-Now click some buttons and make magic happen! ✨
+    cargo test --workspace --features keydeck-config/demo
 
-## 🎯 Features
+The feature `demo` puts a deck that is not there in the place of the real ones, for the tests alone: the whole server is driven by it, and
+the window is used as a user does. `KEYDECK_SHOTS=<dir>` writes pictures of it. The C library is built first
+(`cmake -S ../../C++/ialos -B ../../C++/ialos/build -G Ninja && ninja -C ../../C++/ialos/build`), or by cargo itself.
 
-- 🖼️ **Custom button images** - Make your deck look exactly how you want
-- ⌨️ **Keyboard shortcuts** - Automate all the things
-- 🚪 **Application launching** - One button to rule them all
-- 📄 **Multiple pages** - Organize buttons like a pro
-- 🎨 **Templates** - Reuse your favorite button configs
-- 🔄 **Dynamic content** - Buttons that update based on what you're doing
-- 🎭 **X11 & KWin/Wayland support** - Works on both display servers (we play nice with everyone!)
+## Licence
 
-## 🤝 Supported Devices
-
-KeyDeck works with a wide variety of macro pads and Stream Deck devices:
-
-**Elgato Stream Deck:**
-- All Stream Deck models (via `elgato-streamdeck`)
-
-**Ajazz:**
-- AKP03, AKP03E (variants: 0x1002, 0x3002), AKP03R
-- AKP153, AKP153E (variants: 0x1010, 0x3010), AKP153R
-- AKP815
-
-**Mirabox:**
-- HSV293S
-- HSV293SV3 (variants: 0x1005, 0x1014)
-- N3, N3EN
-
-**Mars Gaming:**
-- MSD-ONE
-- MSD-TWO
-
-**Other Brands:**
-- Mad Dog GK150K
-- Redragon SS-551
-- Risemode Vision 01
-- Soomfon Stream Controller SE
-- TMICE Stream Controller
-- TreasLin N3
-
-## 🙏 Credits
-
-Special thanks to:
-- [`elgato-streamdeck`](https://github.com/OpenActionAPI/rust-elgato-streamdeck) - For Elgato device support
-- [`mirajazz`](https://github.com/viandoxdev/mirajazz) - Original project for Mirabox/Ajazz device support
-
----
-
-*Made with ❤️ for the Linux community*
+The server GPL-3.0-or-later, the window AGPL-3.0-or-later, as in the files' heads.

@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025 Panayotis Katsaloulis
 
-use crate::error_log;
 use std::sync::mpsc::Sender;
 
 pub fn send(tx: &Sender<DeviceEvent>, event: DeviceEvent) {
     tx.send(event)
-        .unwrap_or_else(|e| error_log!("Error while sending event: {}", e))
+        .unwrap_or_else(|e| crate::error_log!("Error while sending event: {}", e))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum DeviceEvent {
     /// Button got pressed down
     ButtonDown { sn: String, button_id: u8 },
@@ -75,7 +74,10 @@ pub enum DeviceEvent {
     Sleep { sleep: bool },
 
     /// Timer completed for a wait action
-    TimerComplete { sn: String },
+    TimerComplete { sn: String, id: u64 },
+
+    /// A device shows another page
+    PageShown { sn: String },
 
     /// Set brightness on a device
     SetBrightness { sn: String, brightness: u8 },
@@ -89,7 +91,6 @@ pub enum WaitEventType {
     Sleep,
     NewDevice,
     RemovedDevice,
-    Timer,
 }
 
 impl WaitEventType {
@@ -101,7 +102,6 @@ impl WaitEventType {
             "sleep" => Ok(WaitEventType::Sleep),
             "newdevice" => Ok(WaitEventType::NewDevice),
             "removeddevice" => Ok(WaitEventType::RemovedDevice),
-            "timer" => Ok(WaitEventType::Timer),
             _ => Err(format!("Unsupported waitFor event type: '{}'", s)),
         }
     }
@@ -114,7 +114,6 @@ impl WaitEventType {
             WaitEventType::Sleep => "sleep",
             WaitEventType::NewDevice => "newdevice",
             WaitEventType::RemovedDevice => "removeddevice",
-            WaitEventType::Timer => "timer",
         }
     }
 }
@@ -128,7 +127,6 @@ impl DeviceEvent {
             DeviceEvent::Sleep { .. } => Some(WaitEventType::Sleep),
             DeviceEvent::NewDevice { .. } => Some(WaitEventType::NewDevice),
             DeviceEvent::RemovedDevice { .. } => Some(WaitEventType::RemovedDevice),
-            DeviceEvent::TimerComplete { .. } => Some(WaitEventType::Timer),
             _ => None,
         }
     }

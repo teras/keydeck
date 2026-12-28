@@ -3,10 +3,9 @@
 
 use crate::dynamic_params::ERROR_INDICATOR;
 use crate::pages::ServiceConfig;
-use crate::{error_log, verbose_log};
 use indexmap::IndexMap;
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 use std::thread;
@@ -46,99 +45,88 @@ pub fn spawn_service(
             let result = execute_with_timeout(&command, timeout);
 
             // Update shared state
-            {
+            let same = {
                 let mut state_lock = state.write().unwrap();
                 match result {
                     Ok(output) => {
                         // Trim left and right whitespace, preserve internal spaces
                         let trimmed = output.trim().to_string();
                         verbose_log!("Service '{}' updated: {}", name, trimmed);
+                        let same = state_lock.get(&name) == Some(&trimmed);
                         state_lock.insert(name.clone(), trimmed);
+                        same
                     }
                     Err(e) => {
                         error_log!("Service '{}' failed: {}", name, e);
-                        state_lock.insert(name.clone(), ERROR_INDICATOR.to_string());
+                        state_lock.insert(name.clone(), ERROR_INDICATOR.to_string()).as_deref() == Some(ERROR_INDICATOR)
                     }
                 }
-            }
+            };
+            #[cfg(unix)]
+            if !same { crate::listener_context::value_changed(); }
+            #[cfg(not(unix))]
+            let _ = same;
 
             // Sleep until next interval
-            thread::sleep(Duration::from_secs_f64(interval));
+            thread::sleep(Duration::from_secs_f64(if interval > 0.1 { interval.min(31_536_000.0) } else { 0.1 })); // never without a pause
         }
         verbose_log!("Service thread '{}' stopping", name);
     });
 }
 
-/// Executes a bash command with an optional timeout.
+/// A command's process and the ones that it started.
+fn end_all(pid: u32) {
+    #[cfg(unix)]
+    let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).stderr(Stdio::null()).status();
+    #[cfg(windows)]
+    let _ = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).status()
+    };
+}
+
+/// Executes a command of the shell with an optional timeout.
 /// Returns stdout on success, or error message on failure/timeout.
-fn execute_with_timeout(command: &str, timeout_secs: Option<f64>) -> Result<String, String> {
-    let child = Command::new("bash")
-        .arg("-c")
-        .arg(command)
+pub(crate) fn execute_with_timeout(command: &str, timeout_secs: Option<f64>) -> Result<String, String> {
+    let mut child = crate::platform::service_command(command)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Failed to spawn command: {}", e))?;
 
-    match timeout_secs {
-        None => {
-            // No timeout - just wait directly (no helper thread!)
-            let output = child
-                .wait_with_output()
-                .map_err(|e| format!("Failed to wait for command: {}", e))?;
-
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-                Ok(stdout)
-            } else {
-                Err(format!(
-                    "Command failed with exit code: {}",
-                    output.status.code().unwrap_or(-1)
-                ))
-            }
+    let finish = |status: std::process::ExitStatus, out: Vec<u8>| {
+        if status.success() {
+            Ok(String::from_utf8_lossy(&out).to_string())
+        } else {
+            Err(format!("Command failed with exit code: {}", status.code().unwrap_or(-1)))
         }
-        Some(timeout) => {
-            // Has timeout - use helper thread approach
-            use std::sync::mpsc;
+    };
 
-            let (tx, rx) = mpsc::channel();
-            let child_id = child.id();
+    let Some(timeout) = timeout_secs else {
+        // No timeout - just wait directly (no helper thread!)
+        let output = child.wait_with_output().map_err(|e| format!("Failed to wait for command: {}", e))?;
+        return finish(output.status, output.stdout);
+    };
 
-            // Spawn a thread to wait for the child process
-            thread::spawn(move || {
-                let result = child.wait_with_output();
-                let _ = tx.send(result);
-            });
-
-            // Wait for either the result or timeout
-            let timeout_duration = Duration::from_secs_f64(timeout);
-            match rx.recv_timeout(timeout_duration) {
-                Ok(Ok(output)) => {
-                    if output.status.success() {
-                        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-                        Ok(stdout)
-                    } else {
-                        Err(format!(
-                            "Command failed with exit code: {}",
-                            output.status.code().unwrap_or(-1)
-                        ))
-                    }
-                }
-                Ok(Err(e)) => Err(format!("Failed to wait for command: {}", e)),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    // Timeout exceeded, kill process using kill command
-                    // This is simpler than using libc and works cross-platform
-                    let _ = Command::new("kill")
-                        .arg("-9")
-                        .arg(child_id.to_string())
-                        .output();
-                    Err(format!("Command timed out after {:.1}s", timeout))
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    Err("Internal error: channel disconnected".to_string())
-                }
-            }
-        }
+    // The output is read on a thread, as a full pipe would keep the command from ending. After a timeout nobody waits
+    // for it: something that the command started may still hold the pipe.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut pipe = child.stdout.take().ok_or("The command has no output")?;
+    thread::spawn(move || {
+        let mut out = Vec::new();
+        let r = std::io::Read::read_to_end(&mut pipe, &mut out);
+        let _ = tx.send(r.map(|_| out));
+    });
+    let read = rx.recv_timeout(Duration::from_secs_f64(if timeout > 0.0 { timeout.min(31_536_000.0) } else { 0.0 }));
+    if read.is_err() {
+        end_all(child.id()); // the shell with what it started
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|e| format!("Failed to wait for command: {}", e))?;
+    match read {
+        Ok(out) => finish(status, out.map_err(|e| format!("Failed to read the command's output: {}", e))?),
+        Err(_) => Err(format!("Command timed out after {:.1}s", timeout)),
     }
 }
 
@@ -198,4 +186,36 @@ pub fn get_service_value(name: &str, state: &ServicesState) -> String {
         .get(name)
         .cloned()
         .unwrap_or_else(|| ERROR_INDICATOR.to_string())
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::execute_with_timeout as run;
+
+    #[test]
+    fn what_a_command_says() {
+        assert_eq!(run("echo 42", None).unwrap().trim(), "42");
+        assert_eq!(run("echo \"a b\"", Some(10.0)).unwrap().trim().trim_matches('"'), "a b");
+        assert!(run("exit 3", Some(10.0)).unwrap_err().contains('3'));
+        assert!(run("exit 3", None).is_err());
+    }
+
+    #[test]
+    fn one_that_takes_too_long() {
+        let wait = if cfg!(windows) { "ping -n 6 127.0.0.1" } else { "sleep 6" };
+        let from = std::time::Instant::now();
+        assert!(run(wait, Some(0.3)).unwrap_err().contains("timed out"));
+        assert!(from.elapsed().as_secs() < 4);
+        assert!(run("true", Some(-1.0)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_it_started_ends_too() {
+        let mark = std::env::temp_dir().join(format!("keydeck-test-{}-child", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        assert!(run(&format!("(sleep 1; touch '{}') & sleep 6", mark.display()), Some(0.3)).is_err());
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(!mark.exists());
+    }
 }

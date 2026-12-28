@@ -2,8 +2,6 @@
 // Copyright (C) 2025 Panayotis Katsaloulis
 
 use crate::device_trait::{DeviceError, DeviceReader, DeviceStateUpdate, KeydeckDevice};
-#[allow(unused_imports)]
-use crate::{error_log, info_log, verbose_log};
 use hidapi::HidApi;
 use image::DynamicImage;
 use mirajazz_json::{
@@ -58,18 +56,18 @@ const BACKOFF_MAX: Duration = Duration::from_secs(20);
 /// keeps retrying at `BACKOFF_MAX`, so the daemon self-heals once permissions
 /// are fixed (login ACL, `udevadm trigger`, replug) with no restart needed.
 #[derive(Default)]
-struct ConnectBackoff {
+pub(crate) struct ConnectBackoff {
     /// Earliest instant at which the next open attempt is allowed.
     retry_after: Option<Instant>,
     /// Current delay; doubles per consecutive failure up to `BACKOFF_MAX`.
     delay: Option<Duration>,
     /// Consecutive failures since the last success (drives state-change logging).
-    failures: u32,
+    pub(crate) failures: u32,
 }
 
 impl ConnectBackoff {
     /// Whether an open attempt is permitted right now.
-    fn may_attempt(&self, now: Instant) -> bool {
+    pub(crate) fn may_attempt(&self, now: Instant) -> bool {
         match self.retry_after {
             Some(t) => now >= t,
             None => true,
@@ -77,7 +75,7 @@ impl ConnectBackoff {
     }
 
     /// Record a failed attempt and arm the next retry window.
-    fn record_failure(&mut self, now: Instant) {
+    pub(crate) fn record_failure(&mut self, now: Instant) {
         let next = match self.delay {
             Some(d) => (d * 2).min(BACKOFF_MAX),
             None => BACKOFF_MIN,
@@ -88,7 +86,7 @@ impl ConnectBackoff {
     }
 
     /// Clear all backoff state after a successful open.
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.retry_after = None;
         self.delay = None;
         self.failures = 0;
@@ -101,6 +99,8 @@ pub struct MirajazzDevice {
     vid: u16,
     pid: u16,
     pub serial: String,
+    /// What the USB says, which opens it; `serial` may be made up, where all of a kind say the same.
+    usb_serial: String,
     device_id: String,
     device_def: &'static DeviceDefinition,
     device: RefCell<Option<Arc<Device>>>,
@@ -146,7 +146,7 @@ impl MirajazzDevice {
             );
             generated
         } else {
-            usb_serial
+            usb_serial.clone()
         };
 
         Ok(MirajazzDevice {
@@ -154,6 +154,7 @@ impl MirajazzDevice {
             vid,
             pid,
             serial,
+            usb_serial,
             device_id,
             device_def,
             device: RefCell::new(None),
@@ -199,7 +200,7 @@ impl MirajazzDevice {
             &self.hid_api,
             self.vid,
             self.pid,
-            &self.serial,
+            &self.usb_serial,
             self.device_def.protocol.protocol_version,
             self.device_def.protocol.protocol_version > 2, // supports_both_states
             self.device_def.layout.key_count(),

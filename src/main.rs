@@ -1,69 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2025 Panayotis Katsaloulis
 
-mod device_info;
-mod device_manager;
-mod device_registry_init;
-mod context;
-mod device_trait;
-mod dynamic_detection;
-mod dynamic_params;
-mod elgato_device;
-mod event;
-mod integrations;
-mod konsole;
-mod graphics_renderer;
-mod listener_button;
-#[cfg(unix)]
-mod listener_context;
-mod listener_device;
-mod listener_tick;
-mod listener_time;
-mod lock;
-mod mirajazz_device;
-mod paged_device;
-mod platform;
-mod press_effect;
-mod pages;
-mod server;
-mod services;
-mod system_info;
-mod text_renderer;
-mod utils;
-mod validate;
-
-// Linux-only native backends (X11 / Wayland / KWin / logind / signals).
-// On Windows and macOS these are provided by `platform::{windows,macos}`.
-#[cfg(target_os = "linux")]
-mod focus_property;
-#[cfg(target_os = "linux")]
-mod focus_property_wayland;
-#[cfg(target_os = "linux")]
-mod keyboard;
-#[cfg(target_os = "linux")]
-mod keyboard_wayland;
-#[cfg(target_os = "linux")]
-mod kwin_script;
-#[cfg(target_os = "linux")]
-mod listener_focus;
-#[cfg(target_os = "linux")]
-mod listener_focus_wayland;
-#[cfg(target_os = "linux")]
-mod listener_signal;
-#[cfg(target_os = "linux")]
-mod listener_sleep;
-#[cfg(target_os = "linux")]
-mod session;
-
-use crate::device_registry_init::initialize_device_registry;
-use crate::device_trait::KeydeckDevice;
-use crate::mirajazz_device::init_registry;
-use crate::server::start_server;
+use keydeck::device_registry_init::initialize_device_registry;
+use keydeck::device_trait::KeydeckDevice;
+use keydeck::mirajazz_device::init_registry;
+use keydeck::server::start_server;
 use std::env;
-use std::sync::atomic::AtomicU8;
-
-/// Verbosity level: 0 = normal, 1 = detailed, 2 = verbose/debug
-pub static VERBOSITY: AtomicU8 = AtomicU8::new(0);
+use keydeck::{error_log, VERBOSITY};
 
 fn print_help() {
     println!("Usage: keydeck [OPTION]...");
@@ -109,7 +52,7 @@ fn main() {
     // has no display variables, which would leave keyboard injection and the
     // focus listener blind for the rest of its life.
     #[cfg(target_os = "linux")]
-    crate::session::adopt_graphical_env();
+    keydeck::session::adopt_graphical_env();
 
     // Initialize device registry: extract embedded JSON files and get search paths
     let device_paths = match initialize_device_registry() {
@@ -138,7 +81,7 @@ fn main() {
                 if let Some(path) = arg_iter.next() {
                     match image::open(path) {
                         Ok(img) => {
-                            let mut manager = crate::device_manager::DeviceManager::new();
+                            let mut manager = keydeck::device_manager::DeviceManager::new();
                             for device in manager.iter_active_devices() {
                                 device.set_boot_logo(img.clone()).unwrap_or_else(|e| {
                                     error_log!("Error setting boot logo: {}", e);
@@ -152,12 +95,12 @@ fn main() {
                 }
             }
             "--list" => {
-                let mut manager = crate::device_manager::DeviceManager::new();
+                let mut manager = keydeck::device_manager::DeviceManager::new();
                 manager.list_devices();
             }
             "--info" => {
                 if let Some(arg1) = arg_iter.next() {
-                    let mut manager = crate::device_manager::DeviceManager::new();
+                    let mut manager = keydeck::device_manager::DeviceManager::new();
                     if let Err(e) = manager.info_device(arg1.to_uppercase()) {
                         error_log!("Error: {}", e);
                     }
@@ -168,7 +111,7 @@ fn main() {
             "--validate" => {
                 if let Some(config_path) = arg_iter.next() {
                     let json_output = args.iter().any(|a| a == "--json");
-                    let success = crate::validate::validate_config(config_path, json_output);
+                    let success = keydeck::validate::validate_config(config_path, json_output);
                     std::process::exit(if success { 0 } else { 1 });
                 } else {
                     error_log!("Error: --validate requires a configuration file path argument");
@@ -176,10 +119,10 @@ fn main() {
                 }
             }
             "--daemon" => {
-                use crate::platform::lifecycle::Action;
+                use keydeck::platform::lifecycle::Action;
                 let action = arg_iter.next().and_then(|a| Action::parse(a));
                 match action {
-                    Some(action) => match crate::platform::lifecycle::run(action) {
+                    Some(action) => match keydeck::platform::lifecycle::run(action) {
                         Ok(code) => std::process::exit(code),
                         Err(e) => {
                             error_log!("Daemon control failed: {}", e);
@@ -195,7 +138,7 @@ fn main() {
             "--set" => {
                 if let Some(kv) = arg_iter.next() {
                     #[cfg(unix)]
-                    crate::listener_context::send_context_var(kv);
+                    keydeck::listener_context::send_context_var(kv);
                     #[cfg(not(unix))]
                     {
                         let _ = kv;
@@ -212,13 +155,13 @@ fn main() {
                 let action = arg_iter.next();
                 match (name, action) {
                     (Some(name), Some(action)) => {
-                        std::process::exit(crate::integrations::run(name, action));
+                        std::process::exit(keydeck::integrations::run(name, action));
                     }
                     _ => {
                         error_log!(
                             "Error: --integration requires <NAME> <ACTION> (names: {}; actions: {})",
-                            crate::integrations::NAMES,
-                            crate::integrations::ACTIONS
+                            keydeck::integrations::NAMES,
+                            keydeck::integrations::ACTIONS
                         );
                         std::process::exit(1);
                     }

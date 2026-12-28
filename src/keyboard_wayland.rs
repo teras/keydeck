@@ -46,6 +46,18 @@ impl WaylandKeyboardSession {
         }
 
         let inner = self.runtime.block_on(async {
+            // Tells the portal who we are, so that the desktop shows our name; the name is read from
+            // com.teras.keydeck.desktop. It has to come before any other call to the portal. A portal
+            // without it, or one already told, still types.
+            match ashpd::AppID::try_from("com.teras.keydeck") {
+                Ok(id) => {
+                    if let Err(e) = ashpd::register_host_app(id).await {
+                        verbose_log!("Could not register with the portal: {}", e);
+                    }
+                }
+                Err(e) => verbose_log!("Invalid application id: {}", e),
+            }
+
             let proxy = RemoteDesktop::new()
                 .await
                 .map_err(|e| format!("Failed to create RemoteDesktop proxy: {}", e))?;
@@ -125,22 +137,7 @@ impl WaylandKeyboardSession {
     }
 
     pub fn send_key_combination(&self, combination: &str) -> Result<(), String> {
-        let parts: Vec<&str> = combination.split('+').collect();
-        let mut keycodes: Vec<i32> = Vec::new();
-
-        for part in parts {
-            if part.is_empty() {
-                return Err("Empty key part in key combination".to_string());
-            }
-            let keycode = if part.len() == 1 {
-                let ch = part.chars().next().unwrap();
-                let (code, _) = evdev_for_char(ch)?;
-                code
-            } else {
-                key_name_to_evdev(&part.to_lowercase())?
-            };
-            keycodes.push(keycode);
-        }
+        let keycodes = keycodes(combination)?;
 
         // Press all keys
         for &keycode in &keycodes {
@@ -283,6 +280,11 @@ enum EvdevKeys {
     #[strum(serialize = "sleep", serialize = "standby")]
     Sleep = 142,
     Eject = 161,
+}
+
+/// The keys of a combination.
+pub(crate) fn keycodes(combination: &str) -> Result<Vec<i32>, String> {
+    crate::keyboard::parts(combination, &[EvdevKeys::LShift as i32, EvdevKeys::RShift as i32], evdev_for_char, key_name_to_evdev)
 }
 
 fn key_name_to_evdev(name: &str) -> Result<i32, String> {

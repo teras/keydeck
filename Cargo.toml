@@ -1,11 +1,12 @@
 [package]
 name = "keydeck"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
-description = "KeyDeck - Stream Deck controller for Linux"
+description = "KeyDeck's server: Stream Decks and their like"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/teras/keydeck"
 authors = ["Panayotis Katsaloulis"]
+publish = false
 
 [lib]
 name = "keydeck"
@@ -14,6 +15,14 @@ path = "src/lib.rs"
 [[bin]]
 name = "keydeck"
 path = "src/main.rs"
+
+[[test]]
+name = "server"
+required-features = ["demo"]
+
+[features]
+# A deck that is not there in the place of the real ones, for the tests alone.
+demo = []
 
 [dependencies]
 keydeck-types = { path = "keydeck-types" }
@@ -24,14 +33,12 @@ image = { version = "0.25", default-features = false, features = [
     "jpeg",
     "png",
 ] }
-imageproc = "0.26"
+imageproc = { version = "0.26", default-features = false } # its own ones bring encoders of AVIF and EXR
 cosmic-text = "0.18"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 serde_yaml_ng = "0.10"
 serde_path_to_error = "0.1"
-strum = { version = "0.26", features = ["derive"] }
-uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 regex = "1.12"
 sysinfo = "0.38"
@@ -42,6 +49,8 @@ hidapi = { version = "2.6", default-features = false, features = ["linux-static-
 x11rb = { version = "0.13", features = ["xtest"] }
 zbus = { version = "5", features = ["blocking"] }
 signal-hook = "0.4"
+strum = { version = "0.26", features = ["derive"] }
+uuid = { version = "1", features = ["v4"] }
 ashpd = { version = "0.13", features = ["remote_desktop", "screencast"] }
 tokio = { version = "1", features = ["rt"] }
 
@@ -86,25 +95,16 @@ objc2-app-kit = { version = "0.2", features = [
     "NSApplication",
 ] }
 
+# build.sh builds the server with panic = "abort" too, as the system starts it again.
 [profile.release]
-opt-level = "z"  # Optimize for size
-lto = true       # Enable Link Time Optimization (LTO)
-codegen-units = 1  # Reduce codegen units for better LTO
-panic = "abort"  # Abort on panic to reduce binary size
-strip = true       # Strip symbols automatically
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
 
-# cargo-deb configuration
-[package.metadata.deb]
-maintainer = "Teras"
-section = "utils"
-priority = "optional"
-assets = [
-    ["target/release/keydeck", "usr/bin/", "755"],
-]
-depends = "libudev1, libusb-1.0-0, libhidapi-hidraw0"
+[profile.dev.package."*"]
+opt-level = 1
 
-# cargo-generate-rpm configuration
-[package.metadata.generate-rpm]
-assets = [
-    { source = "target/release/keydeck", dest = "/usr/bin/keydeck", mode = "755" },
-]
+# The window, keydeck-config, is a package of its own: the server carries nothing of it.
+[workspace]
+members = ["config"]

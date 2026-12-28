@@ -86,7 +86,6 @@ impl KonsoleResolver {
 #[cfg(target_os = "linux")]
 mod linux {
     use crate::event::{send, DeviceEvent};
-    use crate::error_log;
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Arc, RwLock};
     use zbus::blocking::{Connection, Proxy};
@@ -345,7 +344,7 @@ mod linux {
         }
         let mut path = std::path::Path::new(cwd);
         loop {
-            if path.join(".git").is_dir() {
+            if path.join(".git").exists() { // a file in a worktree and in a submodule
                 return true;
             }
             match path.parent() {
