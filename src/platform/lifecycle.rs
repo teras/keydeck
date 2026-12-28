@@ -154,6 +154,7 @@ mod imp {
         // user manager once the session has imported it. Started from
         // default.target the daemon wins that race and ends up with no way to
         // inject keys. `PartOf` also stops it when the session goes away.
+        // `KillMode=process`: the programs that the buttons started stay when it stops.
         let unit = format!(
             "[Unit]\n\
              Description=KeyDeck Daemon\n\
@@ -165,6 +166,7 @@ mod imp {
              ExecStart={exe}\n\
              Restart=on-failure\n\
              RestartSec=5\n\
+             KillMode=process\n\
              \n\
              [Install]\n\
              WantedBy=graphical-session.target\n",
@@ -439,6 +441,8 @@ mod imp {
              \t<key>RunAtLoad</key>\n\
              \t<true/>\n\
              \t<key>KeepAlive</key>\n\
+             \t<true/>\n\
+             \t<key>AbandonProcessGroup</key>\n\
              \t<true/>\n\
              \t<key>StandardOutPath</key>\n\
              \t<string>{log}</string>\n\

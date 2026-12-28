@@ -5,7 +5,11 @@ use crate::context::ContextVars;
 use crate::device_trait::KeydeckDevice;
 use crate::dynamic_params::evaluate_dynamic_params;
 use crate::event::{send, DeviceEvent, WaitEventType};
-use crate::platform::{send_key_combination, send_string, set_focus};
+use crate::platform::set_focus;
+#[cfg(not(feature = "demo"))]
+use crate::platform as keys;
+#[cfg(feature = "demo")]
+use crate::virtual_device as keys;
 use crate::listener_button::button_listener;
 use crate::listener_time::TimeManager;
 use crate::pages::{
@@ -40,7 +44,10 @@ impl Frame {
     fn new(inside: Inside, actions: Vec<Action>) -> Frame { Frame { inside, actions: actions.into() } }
 }
 
-/// Actions that stopped at a `wait` or a `wait_for`, with all that they are inside of.
+/// The timer of those that wait for the keyboard: none has this number.
+const FOR_KEYBOARD: u64 = 0;
+
+/// Actions that stopped at a `wait` or a `wait_for`, or until keys may be sent, with all that they are inside of.
 struct Paused {
     frames: Vec<Frame>,
     /// The timer that ends the pause: its own, whatever other timers end.
@@ -525,6 +532,10 @@ impl PagedDevice {
     pub fn timer_ended(&self, id: u64) {
         self.go_on(|p| p.timer == id, |p| p.event.as_ref().map(|e| format!("Nothing came of '{}' in time", e.as_str())));
     }
+    /// Keys can be sent now, or not at all.
+    pub fn keyboard_ready(&self, error: &Option<String>) {
+        self.go_on(|p| p.timer == FOR_KEYBOARD, |_| error.clone());
+    }
     fn go_on(&self, which: impl Fn(&Paused) -> bool, failed: impl Fn(&Paused) -> Option<String>) {
         let ready: Vec<Paused> = {
             let mut all = self.paused.borrow_mut();
@@ -688,9 +699,20 @@ impl PagedDevice {
                     }
                 }
                 Action::Fail { .. } => error = Some("Fail action executed".to_string()),
+                Action::Key { .. } | Action::Text { .. } if !self.may_send_keys() => {
+                    // it goes on from this same action, once the user has answered
+                    if let Some(top) = frames.last_mut() { top.actions.push_front(action); }
+                    self.paused.borrow_mut().push(Paused { frames, timer: FOR_KEYBOARD, event: None, of_tick });
+                    return Ok(());
+                }
                 action => error = self.perform(action).err(),
             }
         }
+    }
+
+    fn may_send_keys(&self) -> bool {
+        let tx = self.event_tx.clone();
+        keys::keyboard_ready(move |error| send(&tx, DeviceEvent::KeyboardReady { error }))
     }
 
     /// One action that has no others in it.
@@ -779,10 +801,10 @@ impl PagedDevice {
                     );
                 }
                 Action::Key { key } => {
-                    send_key_combination(&key)?;
+                    keys::send_key_combination(&key)?;
                 }
                 Action::Text { text } => {
-                    send_string(&text)?;
+                    keys::send_string(&text)?;
                 }
                 Action::Refresh { refresh } => {
                     match refresh {
@@ -1050,7 +1072,10 @@ impl PagedDevice {
         let evaluate = |text: &str| {
             evaluate_dynamic_params(text, &self.services_config, &self.services_state, &self.services_active, &self.context_vars)
         };
-        let visual = Visual::new(button, &evaluate);
+        let mut visual = Visual::new(button, &evaluate);
+        let icon_dir = self.image_dir.as_deref().map(std::path::Path::new);
+        // without an icon that is not there, the rest of the button is shown
+        let missing = visual.icon.take_if(|i| render::find(i, icon_dir).is_none());
 
         // the same picture is not sent again
         let key = visual.key(effect);
@@ -1058,6 +1083,9 @@ impl PagedDevice {
             return;
         }
         self.button_images.borrow_mut()[at] = key;
+        if let Some(icon) = missing {
+            warn_log!("Image not found: {}", icon);
+        }
 
         if visual.is_empty() {
             self.button_canvases.borrow_mut()[at] = None;
@@ -1066,7 +1094,6 @@ impl PagedDevice {
                 .unwrap_or_else(|e| error_log!("Error while clearing button image: {}", e));
             return;
         }
-        let icon_dir = self.image_dir.as_deref().map(std::path::Path::new);
         let canvas = match visual.canvas((w as u32, h as u32), effect, icon_dir, &self.colors) {
             Ok(canvas) => canvas,
             Err(e) => {

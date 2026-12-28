@@ -47,6 +47,25 @@ pub fn press(button: u8) {
 pub fn shown(button: u8) -> Option<RgbaImage> { SHOWN.lock().unwrap().get(button as usize - 1)?.clone() }
 pub fn brightness() -> Option<u8> { *BRIGHTNESS.lock().unwrap() }
 
+/// A keyboard for which the user is asked, as on Wayland: what waits for the answer, and what was sent.
+type Asked = Box<dyn FnOnce(Option<String>) + Send>;
+static ASKED: Mutex<(bool, Option<Asked>)> = Mutex::new((false, None));
+static SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub fn keyboard_ready(done: impl FnOnce(Option<String>) + Send + 'static) -> bool {
+    let mut a = ASKED.lock().unwrap();
+    if !a.0 && a.1.is_none() { a.1 = Some(Box::new(done)); }
+    a.0
+}
+pub fn asked() -> bool { ASKED.lock().unwrap().1.is_some() }
+/// The user's answer.
+pub fn answer(yes: bool) {
+    let done = { let mut a = ASKED.lock().unwrap(); a.0 = yes; a.1.take() };
+    if let Some(d) = done { d((!yes).then(|| "refused".to_string())); }
+}
+pub fn send_key_combination(k: &str) -> Result<(), String> { SENT.lock().unwrap().push(k.into()); Ok(()) }
+pub fn send_string(t: &str) -> Result<(), String> { SENT.lock().unwrap().push(t.into()); Ok(()) }
+pub fn sent() -> Vec<String> { SENT.lock().unwrap().clone() }
+
 pub struct VirtualDevice;
 
 struct Reader;

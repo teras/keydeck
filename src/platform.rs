@@ -96,7 +96,7 @@ mod linux_glue {
     use std::sync::Arc;
 
     pub use crate::focus_property::set_focus;
-    pub use crate::keyboard::{check_key_combination, send_key_combination, send_string};
+    pub use crate::keyboard::{check_key_combination, keyboard_ready, send_key_combination, send_string};
 
     pub fn spawn_focus_listener(tx: &Sender<DeviceEvent>, active: &Arc<AtomicBool>) {
         crate::listener_focus::listener_focus(tx, active);
@@ -174,6 +174,9 @@ mod reload;
 
 #[cfg(not(target_os = "linux"))]
 pub use keymap::{check_key_combination, send_key_combination, send_string};
+/// Nobody is asked before keys are sent.
+#[cfg(not(target_os = "linux"))]
+pub fn keyboard_ready(_done: impl FnOnce(Option<String>) + Send + 'static) -> bool { true }
 
 #[cfg(not(target_os = "linux"))]
 pub fn spawn_control_listener(

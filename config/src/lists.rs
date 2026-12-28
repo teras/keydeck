@@ -33,14 +33,14 @@ impl App {
             }
             let menu = format!("{list} {name}");
             ui.boxed(Layout::row().gap(2.0).key("row"), |ui| {
-                if ui.name(name).pressable("name", chosen == Some(name), |ui| ui.text(name, ialos::raw::ial_text_opts { max_lines: 1, ..Default::default() })) { did = Some(Did::Choose(name.clone())); }
-                let mut open = self.menu.as_ref() == Some(&menu);
+                if ui.name(name).pressable("name", chosen == Some(name), |ui| ui.text(name, ialos::TextOptions { max_lines: 1, ..Default::default() })) { did.get_or_insert(Did::Choose(name.clone())); }
+                let (mut open, mut renamed) = (self.menu.as_ref() == Some(&menu), false);
                 ui.icon_menu("ellipsis", "More", &mut open, |ui| {
-                    if ui.item("Rename").icon("pencil").clicked() { self.naming = Some(Naming { list, old: Some(name.clone()), text: name.clone(), fresh: true, wrong: None }); }
+                    if ui.item("Rename").icon("pencil").clicked() { self.naming = Some(Naming { list, old: Some(name.clone()), text: name.clone(), fresh: true, wrong: None }); renamed = true; }
                     if ui.item("Duplicate").icon("copy").clicked() { did = Some(Did::Copy(name.clone())); }
                     if ui.item("Delete").icon("trash").danger().clicked() { did = Some(Did::Delete(name.clone())); }
                 });
-                self.set_menu(&menu, open);
+                self.set_menu(&menu, open && !renamed); // the field takes its place, and it would be open again after it
             });
             more(self, ui, name);
         });
@@ -48,21 +48,23 @@ impl App {
         did
     }
 
-    /// The field where a name is written: Enter takes it, Escape gives it up, and so does leaving it as it was.
+    /// The field where a name is written: Enter takes it, Escape gives it up, and so does leaving it as it was. A new name of what
+    /// is there already is taken too when the user goes elsewhere.
     fn naming_field(&mut self, ui: &mut Ui, check: Check) -> Option<String> {
         let mut n = self.naming.take()?;
-        if ui.key("Escape", 0) { return None; }
+        if ui.key("Escape", ialos::Mod::NONE) { return None; }
         if std::mem::take(&mut n.fresh) { ui.select_text("naming", 0..n.text.len()); }
-        let mut take = false;
+        let (mut take, mut gone) = (false, false);
         ui.row(|ui| {
             let r = ui.name("Name").input("naming", &mut n.text).placeholder("Name").invalid(n.wrong.is_some()).show();
             self.form.note(r.focused);
             if r.changed { n.wrong = None; }
-            take = ui.icon_button("check", "Take").clicked() || r.submitted;
+            take = ui.icon_button("check", "Take").clicked() || r.submitted || r.left && n.old.is_some();
+            gone = r.left;
         });
         if let Some(w) = &n.wrong { ui.caption(w); }
         if take {
-            if n.old.as_deref() == Some(n.text.trim()) { return None; }
+            if n.old.as_deref() == Some(n.text.trim()) || gone && n.text.trim().is_empty() { return None; }
             match check(self, &n.text, n.old.as_deref()) { Ok(name) => return Some(name), Err(e) => n.wrong = Some(e) }
         }
         self.naming = Some(n);

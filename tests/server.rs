@@ -53,6 +53,8 @@ default:
     button2: {background: '0x00ff00', actions: [{macro: loop}]}
     button4: {background: '0x0000ff', text: '${time:%Q}', actions: [{set: mode=b}]}
     button5: {text: '${service:n}'}
+    button6: {background: '0x445566', icon: gone.png}
+    button7: {icon: gone.png}
   Second:
     button1: {background: '0x0000ff', actions: [{macro: go, to: Main}]}
   ByMode:
@@ -81,6 +83,8 @@ default:
     button8: {actions: [{wait: -3}, {set: less=1}]}
     button9: {actions: [{wait_for: page}, {set: page=1}]}
     button10: {actions: [{jump: Other}]}
+    button14: {actions: [{try: [{key: LCtrl+a}, {text: b}], else: [{set: refused=1}]}, {set: typed=1}]}
+    button15: {actions: [{set: free=1}]}
   Other:
     when: {away: y}
     button10: {actions: [{set: wrong=1}]}
@@ -125,6 +129,17 @@ fn actions(e: &Told) {
     std::thread::sleep(Duration::from_millis(100));
     assert!(!is("wrong"), "it was pressed on another page");
     deck::press(11); until("back", || colour(11).is_none());
+    // the user is asked before the first key: the deck works meanwhile, and the press goes on by itself after the answer
+    deck::press(14); until("the question", deck::asked);
+    deck::press(1); until("another button meanwhile", || is("after_or"));
+    deck::press(14); std::thread::sleep(Duration::from_millis(100));
+    assert!(!is("typed") && deck::sent().is_empty());
+    deck::answer(false); until("a no is an error", || is("refused") && is("typed"));
+    send_context_var("typed="); until("cleared", || !is("typed"));
+    deck::press(14); until("the question again", deck::asked);
+    deck::answer(true); until("the rest of the press", || is("typed"));
+    assert_eq!(deck::sent(), ["LCtrl+a", "b"], "once, in order");
+    deck::press(14); until("at once from then on", || deck::sent().len() == 4);
     // a colour that is another one under the same name
     let named = |c: &str| reload(&format!("colors: {{mine: '{c}'}}\ndefault:\n  Second: {{button1: {{background: mine}}}}\n"));
     named("0xff0000"); until("red", || colour(1) == Some([255, 0, 0]));
@@ -149,6 +164,8 @@ fn the_server() {
     let e = Told::new();
     until("the first page", || colour(1) == Some([255, 0, 0]) && colour(2) == Some([0, 255, 0]));
     assert!(deck::shown(3).is_none(), "nothing where nothing is");
+    until("a button without its icon, which is not there", || colour(6) == Some([0x44, 0x55, 0x66]));
+    assert!(deck::shown(7).is_none());
     until("the brightness", || deck::brightness() == Some(55));
     until("a service's value", || e.service("n").as_deref() == Some("42"));
 
@@ -179,7 +196,14 @@ fn the_server() {
 
     actions(&e);
 
+    // it ends while the user is asked too
+    deck::answer(false);
+    reload("default:\n  Second: {button1: {actions: [{key: a}]}}\n");
+    until("the last configuration", || colour(1).is_none());
+    deck::press(1); until("the question at the end", deck::asked);
+    let from = Instant::now();
     deck::send(DeviceEvent::Exit);
     server.join().unwrap();
+    assert!(from.elapsed() < Duration::from_secs(3));
     assert!(!dir.join(".keydeck.lock").exists(), "its lock goes with it");
 }

@@ -112,7 +112,7 @@ fn s_is_empty(c: &Option<String>) -> bool { c.as_ref().is_none_or(|c| c.trim().i
 /// A part of an editor: its name above it, and a few words under it.
 pub fn part<R>(ui: &mut Ui, name: &str, help: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
     ui.boxed(Layout::column().gap(5.0), |ui| {
-        ui.text(name, ialos::raw::ial_text_opts { style: ialos::raw::IAL_TEXT_LABEL as u8, ..Default::default() });
+        ui.text(name, ialos::TextOptions { style: ialos::TextStyle::Label, ..Default::default() });
         let r = f(ui);
         if !help.is_empty() { ui.caption(help); }
         r
@@ -123,7 +123,7 @@ pub fn adding<R>(ui: &mut Ui, name: &str, add: Option<&str>, f: impl FnOnce(&mut
     let mut added = false;
     let r = ui.boxed(Layout::column().gap(5.0), |ui| {
         ui.row(|ui| {
-            ui.text(name, ialos::raw::ial_text_opts { style: ialos::raw::IAL_TEXT_LABEL as u8, ..Default::default() });
+            ui.text(name, ialos::TextOptions { style: ialos::TextStyle::Label, ..Default::default() });
             ui.spacer();
             if let Some(a) = add { added = ui.icon_button("plus", a).clicked(); }
         });

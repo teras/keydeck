@@ -128,10 +128,10 @@ impl App {
             let end = ui.at_end("lines");
             let (error, warning) = (super::token(ui, "danger2"), super::token(ui, "warning"));
             ui.boxed(Layout::column().fill(), |ui| { ui.list("lines", &shown).row_height(28.0).show(|x| x.number, |ui, x| {
-                let (skin, color) = match x.level { Level::Error => ("log.error", error), Level::Warning => ("log.warning", warning), Level::Info => ("log", Default::default()) };
+                let (skin, color) = match x.level { Level::Error => ("log.error", Some(error)), Level::Warning => ("log.warning", Some(warning)), Level::Info => ("log", None) };
                 ui.boxed(Layout::row().fill().gap(10.0).pads([0.0, 10.0, 0.0, 13.0]).skin(skin), |ui| {
                     ui.caption(&x.time);
-                    ui.text(&x.text, ialos::raw::ial_text_opts { style: ialos::raw::IAL_TEXT_MONO as u8, max_lines: 1, color, ..Default::default() });
+                    ui.text(&x.text, ialos::TextOptions { style: ialos::TextStyle::Mono, max_lines: 1, color, ..Default::default() });
                 });
             }); });
             // it stays at the end while the user is there

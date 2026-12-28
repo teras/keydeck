@@ -1,5 +1,5 @@
 //! The window used as a user does, over a configuration of its own, with the server and the deck that is not there.
-use ialos::testing::*;
+use ialos::{testing::*, Role};
 use keydeck_config::{App, Editing, dress, model::Place, server, store};
 use keydeck::{virtual_device as deck, Action, ButtonConfig, KeyDeckConf};
 use std::path::PathBuf;
@@ -33,7 +33,7 @@ impl User {
     fn step(&mut self, n: usize) { for _ in 0..n { self.t.step(); self.t.data.between(&self.t.window); } }
     /// Until the pictures are drawn.
     fn settle(&mut self) { for _ in 0..60 { self.step(2); std::thread::sleep(Duration::from_millis(15)); } }
-    fn click(&mut self, role: u32, name: &str) { self.t.click(role, name); self.step(1); }
+    fn click(&mut self, role: Role, name: &str) { self.t.click(role, name); self.step(1); }
     fn conf(&self) -> &KeyDeckConf { &self.t.data.conf }
     fn file(&self) -> String { std::fs::read_to_string(self.dir.join("config.yaml")).unwrap() }
     fn button(&self, page: &str, n: u8) -> Option<&ButtonConfig> { self.conf().page_groups["default"].pages[page].buttons.get(&format!("button{n}")) }
@@ -150,7 +150,7 @@ fn the_window() {
 
     // applied: on the deck, and in the file as the server reads it
     assert!(u.t.data.changed());
-    u.t.key_with("s", ialos::raw::IAL_MOD_CTRL);
+    u.t.key_with("s", ialos::Mod::CTRL);
     assert!(!u.t.data.changed() && u.t.data.error.is_none(), "{:?}", u.t.data.error);
     assert!(u.file().contains("what: kate"), "{}", u.file());
     until("the deck shows it", || deck::shown(8).is_some());
@@ -195,6 +195,32 @@ fn the_window() {
     assert!(u.conf().page_groups["default"].pages.contains_key("Browser"));
     assert!(matches!(&u.detailed("Main", 1).actions.as_ref().unwrap()[0], Action::Jump { jump } if jump == "Browser"));
 
+    // another name is taken by going elsewhere too; not one that is there already, nor after Escape
+    let rename = |u: &mut User, old: &str, new: &str| {
+        let more = u.t.find(ROW, old)[0];
+        u.t.press((more.0 + 118.0, more.1));
+        u.t.release();
+        u.click(ITEM, "Rename");
+        u.t.type_text(new);
+    };
+    rename(&mut u, "Browser", "Net");
+    u.click(ROW, "Main");
+    assert_eq!(order(&u), "Main Net");
+    rename(&mut u, "Net", "Browser");
+    u.click(ROW, "Templates");
+    assert_eq!(order(&u), "Main Browser", "to another list");
+    u.click(ROW, "Pages");
+    rename(&mut u, "Browser", "Main");
+    u.click(BUTTON, "13");
+    assert!(order(&u) == "Main Browser" && u.t.has(FIELD, "Name"), "it is asked again");
+    u.t.click(FIELD, "Name");
+    u.t.key("Escape");
+    rename(&mut u, "Browser", "Other");
+    u.t.key("Escape");
+    assert_eq!(order(&u), "Main Browser");
+    u.click(ROW, "Main");
+    u.step(1);
+
     // walked through
     u.click(TAB, "Navigate");
     u.click(BUTTON, "1");
@@ -202,8 +228,8 @@ fn the_window() {
     u.click(BUTTON, "1");
     assert_eq!(u.t.data.place, Place::Page("Main".into()), "home");
     u.click(TAB, "Edit");
-    u.t.hold(ialos::raw::IAL_MOD_ALT); assert!(u.t.data.walk, "while Alt is held");
-    u.t.hold(0); assert!(!u.t.data.walk);
+    u.t.hold(ialos::Mod::ALT); assert!(u.t.data.walk, "while Alt is held");
+    u.t.hold(ialos::Mod::NONE); assert!(!u.t.data.walk);
 
     // a shortcut from the keyboard
     u.click(BUTTON, "10");
@@ -279,6 +305,15 @@ fn the_window() {
     u.click(BUTTON, "Running");
     assert!(u.t.has(ITEM, "Stop") && u.t.has(ITEM, "Reinstall service"));
     u.png("18-service");
+    u.t.key("Escape");
+    u.t.data.stopping = true;
+    u.step(1);
+    u.click(BUTTON, "Stopping...");
+    assert!(!u.t.has(ITEM, "Stop") && !u.t.has(ITEM, "Reinstall service") && u.t.has(ITEM, "View log"));
+    u.t.key("Escape");
+    u.t.data.stopping = false;
+    u.step(1);
+    u.click(BUTTON, "Running");
     u.click(ITEM, "View log");
     std::thread::sleep(Duration::from_millis(300));
     u.step(2);
@@ -356,7 +391,7 @@ fn the_window() {
     u.png("16-added");
     // the centre of its first line, and that of its last title, which has a field of 38 and its edge under it
     let head = |u: &mut User| u.t.find_any("Gauge: (no value)")[0].1;
-    let end = |u: &mut User| u.t.find(ialos::raw::IAL_ROLE_TEXT, "Padding")[0].1 + 60.0;
+    let end = |u: &mut User| u.t.find(Role::Text, "Padding")[0].1 + 60.0;
     let high = low + 60.0;
     let (a, b) = (head(&mut u), end(&mut u));
     assert!(a > 44.0 && b < high, "the whole of it: {a} to {b}, of {high}");
@@ -366,7 +401,7 @@ fn the_window() {
     u.t.resize(1200, 560);
     u.step(3);
     let at = u.t.find_any("Gauge: (no value)")[0];
-    assert!(at.1 < 560.0 && !u.t.has(ialos::raw::IAL_ROLE_TEXT, "Padding"), "{at:?}");
+    assert!(at.1 < 560.0 && !u.t.has(Role::Text, "Padding"), "{at:?}");
     u.t.press(at); u.t.release();
     u.step(3);
     u.png("17-opened");
@@ -379,12 +414,12 @@ fn the_window() {
     assert!(u.button("Main", 12).is_none());
     u.click(BUTTON, "12");
     u.click(BUTTON, "Pick the background");
-    let at = u.t.find(ialos::raw::IAL_ROLE_SLIDER, "Saturation and brightness")[0];
+    let at = u.t.find(Role::Slider, "Saturation and brightness")[0];
     u.t.press(at); u.t.release();
     assert!(u.detailed("Main", 12).background.is_some());
     u.click(BUTTON, "Cancel");
     assert!(u.button("Main", 12).is_none(), "{:?}", u.button("Main", 12));
-    u.t.key_with("s", ialos::raw::IAL_MOD_CTRL);
+    u.t.key_with("s", ialos::Mod::CTRL);
     assert!(!draft.exists() && !u.t.data.changed());
 
     let p = u.t.window.problems();

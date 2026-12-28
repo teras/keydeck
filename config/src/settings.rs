@@ -70,7 +70,7 @@ impl App {
             c |= self.when(ui, &mut p.when);
         }
         let may = model::may_inherit(&self.conf, template.then_some(name.as_str()));
-        part(ui, "Inherits", if template { "Of what several have, the last one's is shown." } else { "Of what several have, the first one's is shown." }, |ui| {
+        part(ui, "Inherits", "Of what several have, the last one's is shown.", |ui| {
             let v = p.inherits.get_or_insert_default();
             let mut gone = None;
             let moved = ui.reorder("inherits", v, |ui, i| {
@@ -169,7 +169,7 @@ impl App {
         let form = &mut self.form;
         ui.heading(name);
         ui.caption("A command that runs again and again. Buttons show what it says with:");
-        ui.boxed(Layout::row(), |ui| { let t = format!("${{service:{name}}}"); ui.text(&t, ialos::raw::ial_text_opts { style: ialos::raw::IAL_TEXT_MONO as u8, ..Default::default() }); if ui.icon_button("copy", "Copy").clicked() { ui.copy(&t); } });
+        ui.boxed(Layout::row(), |ui| { let t = format!("${{service:{name}}}"); ui.text(&t, ialos::TextOptions { style: ialos::TextStyle::Mono, ..Default::default() }); if ui.icon_button("copy", "Copy").clicked() { ui.copy(&t); } });
         part(ui, "Command", "", |ui| form.lines(ui, "exec", &mut s.exec, "For the shell", 4));
         part(ui, "Every, seconds", "", |ui| { let mut v = Some(s.interval); if form.number(ui, "every", &mut v, "1", 0.1, 86400.0) { s.interval = v.unwrap_or(1.0); } });
         part(ui, "At most, seconds", "One that takes longer is stopped. Empty: as long as it takes.", |ui| form.number(ui, "most", &mut s.timeout, "No limit", 0.1, 86400.0));
@@ -277,9 +277,6 @@ impl App {
             });
         });
         ui.separator();
-        if let Some(mut now) = self.global.system {
-            if ui.switch("Start at login", &mut now.at_login) { self.global.system = Some(now); self.system(move || crate::server::run(&["--daemon", if now.at_login { "install" } else { "uninstall" }])); }
-        }
         #[cfg(target_os = "linux")]
         {
             if let Some((mut now, mut on)) = self.global.system.and_then(|s| Some((s, s.kitty?))) {
@@ -396,22 +393,23 @@ pub(super) fn first_starts() {
         let (running, at_login) = crate::server::status();
         if running || at_login { let _ = std::fs::write(count, "999"); return; }
         let _ = std::fs::write(count, (n + 1).to_string());
-        super::post(|a| a.ask("Start KeyDeck's service?", "It is what draws on the decks and does what their buttons say. It then starts at every login too; Global, at the left, changes that.", "Start",
+        super::post(|a| a.ask("Start KeyDeck?", "It is what draws on the decks and does what their buttons say. It then starts at every login too.", "Start",
             |a| a.system(crate::server::start)));
     });
 }
 
 type Job = Box<dyn FnOnce() -> Result<(), String> + Send>;
-/// Whether it starts at login, and has kitty's watcher (`None`: not on this system): files and other programs, so asked on a thread.
+/// Whether kitty has its watcher (`None`: not on this system): files, so asked on a thread.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct System { at_login: bool, kitty: Option<bool> }
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct System { kitty: Option<bool> }
 impl System {
     fn now() -> System {
         #[cfg(target_os = "linux")]
         let kitty = Some(crate::integrations::kitty::is_installed());
         #[cfg(not(target_os = "linux"))]
         let kitty = None;
-        System { at_login: crate::server::status().1, kitty }
+        System { kitty }
     }
 }
 impl Global {
@@ -427,7 +425,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_switch_stays_where_it_was_put() {
-        let (off, on) = (System { at_login: false, kitty: Some(true) }, System { at_login: true, kitty: Some(true) });
+        let (off, on) = (System { kitty: Some(false) }, System { kitty: Some(true) });
         // switched off and on again before the first was done: its answer does not move the switch
         let mut g = Global { system: Some(on), waiting: 2, ..Default::default() };
         g.came(off);

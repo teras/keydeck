@@ -47,9 +47,10 @@ pub fn status() -> (bool, bool) {
     let v: serde_json::Value = output(&["--daemon", "status"]).ok().and_then(|o| serde_json::from_str(&o.1).ok()).unwrap_or_default();
     (v["running"] == true, v["enabled"] == true)
 }
-/// Now; without a service yet, at every login too.
+/// Now and at every login.
 pub fn start() -> Result<(), String> { if !status().1 { run(&["--daemon", "install"])?; } run(&["--daemon", "start"]) }
-pub fn stop() -> Result<(), String> { run(&["--daemon", "stop"]) }
+/// Now, and until it is started again: at a login neither.
+pub fn stop() -> Result<(), String> { run(&["--daemon", "stop"])?; run(&["--daemon", "uninstall"]) }
 /// The service written again for the server that is there now, and started.
 pub fn reinstall() -> Result<(), String> { let _ = run(&["--daemon", "uninstall"]); run(&["--daemon", "install"])?; run(&["--daemon", "restart"]) }
 

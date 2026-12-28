@@ -5,6 +5,7 @@ use crate::keyboard_wayland::WaylandKeyboardSession;
 use crate::platform::process_escape_sequences;
 use crate::session::{detect_session_type, SessionType};
 use std::env;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::str::FromStr;
 use std::sync::Mutex;
 use std::{thread, time::Duration};
@@ -48,6 +49,32 @@ static KEYBOARD: Mutex<Option<KeyboardBackend>> = Mutex::new(None);
 /// can only fail, so there is no point in falling back to it.
 fn x11_available() -> bool {
     env::var_os("DISPLAY").is_some()
+}
+
+/// Whether a thread is choosing the backend now. Looked at and changed only with `KEYBOARD` locked.
+static OPENING: AtomicBool = AtomicBool::new(false);
+
+/// Whether keys can be sent at once. On Wayland the user is asked first, which may take as long as they like: that is waited for
+/// on a thread, and `done` is told how it ended. Who asks meanwhile is told by the same end.
+pub fn keyboard_ready(done: impl FnOnce(Option<String>) + Send + 'static) -> bool {
+    let backend = KEYBOARD.lock().unwrap_or_else(|e| e.into_inner());
+    if backend.is_some() || detect_session_type() != SessionType::Wayland {
+        return true;
+    }
+    if !OPENING.swap(true, Ordering::Relaxed) {
+        std::thread::spawn(move || {
+            let chosen = select_backend(); // without the lock
+            let mut backend = KEYBOARD.lock().unwrap_or_else(|e| e.into_inner());
+            let error = match chosen {
+                Ok(b) => { *backend = Some(b); None }
+                Err(e) => Some(e),
+            };
+            OPENING.store(false, Ordering::Relaxed);
+            drop(backend);
+            done(error);
+        });
+    }
+    false
 }
 
 fn select_backend() -> Result<KeyboardBackend, String> {

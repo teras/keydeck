@@ -456,6 +456,11 @@ pub fn start_server() {
                 }
                 verbose_log!("Timer completed for device {}", sn);
             }
+            DeviceEvent::KeyboardReady { error } => {
+                for device in devices.values() {
+                    device.keyboard_ready(&error);
+                }
+            }
             DeviceEvent::PageShown { sn } => {
                 if let Some(device) = devices.get(&sn) {
                     device.check_pending_event(&crate::event::WaitEventType::Page);

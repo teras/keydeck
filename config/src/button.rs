@@ -111,7 +111,7 @@ impl App {
                 let pressed = if img.is_some() { ui.tip("Choose an icon").image_button("Choose an icon", img, 52.0, 52.0, false, None) } else { ui.icon_button("image", "Choose an icon").clicked() };
                 if pressed { self.icons.open = !self.icons.open; self.icons.search.clear(); }
                 ui.boxed(Layout::column().gap(2.0), |ui| {
-                    ui.text(b.icon.as_deref().unwrap_or("None"), ialos::raw::ial_text_opts { max_lines: 1, ..Default::default() });
+                    ui.text(b.icon.as_deref().unwrap_or("None"), ialos::TextOptions { max_lines: 1, ..Default::default() });
                     if b.icon.is_some() && img.is_none() && !self.pics.busy() { ui.caption("There is no such picture"); }
                 });
                 if b.icon.is_some() && !off && ui.icon_button("x", "Without an icon").clicked() { take = Some(None); }
@@ -214,7 +214,7 @@ fn graphics(ui: &mut Ui, form: &mut Form, b: &mut Button, off: bool) -> bool {
             ui.scope(&here, |ui| { ui.boxed(Layout::column().gap(8.0).pad(6.0).skin("card").key("item"), |ui| {
                 let words = format!("{}: {}", match d.graphic_type { GraphicType::Gauge => "Gauge", GraphicType::Bar => "Bar", GraphicType::MultiBar => "Bars" }, if d.value.is_empty() { "(no value)" } else { &d.value });
                 ui.row(|ui| {
-                    if ui.pressable("head", false, |ui| { ui.icon(if open { "chevron-down" } else { "chevron-right" }); ui.text(&words, ialos::raw::ial_text_opts { max_lines: 1, ..Default::default() }); }) { open = !open; }
+                    if ui.pressable("head", false, |ui| { ui.icon(if open { "chevron-down" } else { "chevron-right" }); ui.text(&words, ialos::TextOptions { max_lines: 1, ..Default::default() }); }) { open = !open; }
                     if !off && ui.icon_button("x", "Remove").clicked() { gone = Some(i); }
                 });
                 if open { c |= graphic(ui, form, &here, d, off); }

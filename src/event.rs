@@ -79,6 +79,9 @@ pub enum DeviceEvent {
     /// A device shows another page
     PageShown { sn: String },
 
+    /// The keyboard can be used now, or why it cannot
+    KeyboardReady { error: Option<String> },
+
     /// Set brightness on a device
     SetBrightness { sn: String, brightness: u8 },
 }

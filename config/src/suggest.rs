@@ -61,10 +61,10 @@ pub fn field(ui: &mut Ui, form: &mut Form, key: &str, t: &mut String, hint: &str
     let mut take = None;
     // the keys of the list, before the field gets them
     if let Some(s) = form.suggest.as_mut().filter(|s| s.key == key) {
-        if ui.key("Down", 0) { s.at = (s.at + 1) % s.offers.len(); ui.scroll_to("offers", s.at as f32 * 34.0, 34.0); }
-        if ui.key("Up", 0) { s.at = (s.at + s.offers.len() - 1) % s.offers.len(); }
-        if ui.key("Return", 0) || ui.key("Tab", 0) { take = Some(s.at); }
-        if ui.key("Escape", 0) { form.suggest = None; }
+        if ui.key("Down", ialos::Mod::NONE) { s.at = (s.at + 1) % s.offers.len(); ui.scroll_to("offers", s.at as f32 * 34.0, 34.0); }
+        if ui.key("Up", ialos::Mod::NONE) { s.at = (s.at + s.offers.len() - 1) % s.offers.len(); }
+        if ui.key("Return", ialos::Mod::NONE) || ui.key("Tab", ialos::Mod::NONE) { take = Some(s.at); }
+        if ui.key("Escape", ialos::Mod::NONE) { form.suggest = None; }
     }
     let r = ui.input(key, t).placeholder(hint).show();
     form.note(r.focused);

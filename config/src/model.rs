@@ -50,10 +50,8 @@ pub fn find(conf: &KeyDeckConf, serial: &str, place: &Place, n: u8) -> Found {
     let got = page(conf, serial, place).and_then(|p| match p.buttons.get(&k) {
         Some(b) => Some((b, Source::Here)),
         None => {
-            let from = p.inherits.iter().flatten();
-            // a page takes the first of its templates that has it, a template the last: so does the server
-            let v: Vec<&String> = if matches!(place, Place::Page(_)) { from.collect() } else { from.rev().collect() };
-            v.into_iter().find_map(|t| in_template(conf, t, &k, &mut vec![])).map(|(b, t)| (b, Source::Template(t)))
+            // the last of the templates that has it, as the server
+            p.inherits.iter().flatten().rev().find_map(|t| in_template(conf, t, &k, &mut vec![])).map(|(b, t)| (b, Source::Template(t)))
         }
     });
     match got {
@@ -377,7 +375,7 @@ services: {cpu: {exec: x}}
 macros: {go: {params: {p: Main}, actions: [{try: [{jump: '${p}'}]}]}, fix: {actions: [{jump: Main}, {macro: go}]}}
 default:
   Main:
-    inherits: [Both, Other]
+    inherits: [Both, Base]
     when: {window: kitty}
     button3: {text: '${service:cpu}', actions: [{and: [{jump: Second}]}]}
     button4: {actions: [{macro: go, p: Second}]}
@@ -400,7 +398,7 @@ DEV: {main_page: Main, Main: {button1: {actions: [{jump: Main}]}}}
             let engine = match engine { None => String::new(), Some(ButtonConfig::Detailed(b)) => match &b.text { Some(crate::TextConfig::Simple(t)) => t.clone(), _ => String::new() }, Some(ButtonConfig::Template(_)) => "defined".into() };
             assert_eq!(text(&f), engine, "button {n}");
         }
-        assert_eq!(find(&c, "X", &main(), 1).source, Source::Template("Other".into()));
+        assert_eq!(find(&c, "X", &main(), 1).source, Source::Template("Base".into()), "the last one that has it");
         assert_eq!(find(&c, "X", &main(), 9).source, Source::Template("Base".into()));
         assert_eq!(find(&c, "X", &main(), 2).definition.as_deref(), Some("def"));
         assert_eq!(find(&c, "X", &Place::Template("Loop".into()), 1).source, Source::Nowhere);

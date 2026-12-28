@@ -35,7 +35,7 @@ mod windows_icon_finder;
 pub(crate) use keydeck::*;
 use keydeck::context::Values;
 use std::sync::Arc;
-use ialos::{Layout, Options, Poster, Ui, Window};
+use ialos::{Layout, Options, Poster, Ui, Window, WindowLook};
 use model::Place;
 use std::sync::Mutex;
 
@@ -56,7 +56,7 @@ pub fn close() { post(|a| a.close = true); }
 #[doc(hidden)]
 pub static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// A colour of the theme's.
-fn token(ui: &Ui, name: &str) -> ialos::raw::ial_color { unsafe { ialos::raw::ial_token_color(ui.raw(), name.as_ptr().cast(), name.len()) } }
+fn token(ui: &Ui, name: &str) -> [u8; 3] { let c = unsafe { ialos::raw::ial_token_color(ui.raw(), name.as_ptr().cast(), name.len()) }; [c.r, c.g, c.b] }
 
 pub const TABS: [(&str, &str); 7] = [("Device", "deck"), ("Pages", "file"), ("Templates", "layers"), ("Services", "refresh-cw"), ("Macros", "play"), ("Buttons", "square"), ("Global", "settings")];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +88,8 @@ pub struct App {
     pub devices: Vec<DeviceInfo>,
     pub device: Option<String>,
     looking: bool,
+    /// Stop was asked for, and the server has not ended yet.
+    pub stopping: bool,
     tab: Option<Tab>,
     pub place: Place,
     pub editing: Editing,
@@ -130,7 +132,7 @@ impl App {
         };
         let (seen, kept) = ((saved.clone(), std::time::Instant::now()), saved.clone());
         let mut a = App {
-            server: None, conf, saved, devices: vec![], device: None, looking: false, tab: Some(Tab::Pages), place: Place::Page(String::new()), editing: Editing::Place, walk: false, alt: false,
+            server: None, conf, saved, devices: vec![], device: None, looking: false, stopping: false, tab: Some(Tab::Pages), place: Place::Page(String::new()), editing: Editing::Place, walk: false, alt: false,
             panel: 340.0, naming: None, menu: None, menu_at: None, question: None, seen, kept, error, told: vec![], close: false, pics: Default::default(),
             form: Default::default(), icons: Default::default(), logs: None, global: Default::default(), look_as: settings::Look::read(), looks: None,
         };
@@ -259,9 +261,9 @@ impl App {
         FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         CLOCKS.lock().unwrap_or_else(|e| e.into_inner()).clear();
         // Alt held shows where the buttons lead, not while a field has the keyboard to itself
-        let alt = ui.mods() == ialos::raw::IAL_MOD_ALT && !self.form.typing;
+        let alt = ui.mods() == ialos::Mod::ALT && !self.form.typing;
         if alt != self.alt { self.alt = alt; self.walk = !self.walk; }
-        if ui.key("s", ialos::raw::IAL_MOD_CTRL) { self.apply(); }
+        if ui.key("s", ialos::Mod::CTRL) { self.apply(); }
         self.form.begin(&self.conf, &self.serial());
         let room = ui.area("all").0;
         ui.boxed(Layout::column().gap(0.0).fill().key("all"), |ui| {
@@ -273,7 +275,7 @@ impl App {
                     if ui.icon_button("x", "Dismiss").clicked() { self.error = None; }
                 });
             }
-            ui.boxed(Layout::row().gap(0.0).cross(ialos::raw::IAL_ALIGN_STRETCH).fill(), |ui| {
+            ui.boxed(Layout::row().gap(0.0).cross(ialos::Align::Stretch).fill(), |ui| {
                 let small = room > 0.0 && room < 1100.0;
                 self.tabs(ui, small);
                 if let Some(t) = self.tab {
@@ -349,10 +351,14 @@ impl App {
         let on = self.server.is_some();
         ui.boxed(Layout::row().width(8.0).height(8.0).skin(if on { "lamp.on" } else { "lamp" }), |_| {});
         let mut open = self.menu.as_deref() == Some("service");
-        ui.menu(if on { "Running" } else { "Stopped" }, &mut open, |ui| {
-            if on { if ui.item("Stop").icon(self::icon("square")).clicked() { self.system(server::stop); } }
+        ui.menu(if self.stopping { "Stopping..." } else if on { "Running" } else { "Stopped" }, &mut open, |ui| {
+            if self.stopping {}
+            else if on { if ui.item("Stop").icon(self::icon("square")).clicked() {
+                self.stopping = true;
+                self.system(|| { let r = server::stop(); post(|a| a.stopping = false); r });
+            } }
             else if ui.item("Start").icon("play").clicked() { self.system(server::start); }
-            if ui.item("Reinstall service").icon("refresh-cw").clicked() { self.system(server::reinstall); }
+            if !self.stopping && ui.item("Reinstall service").icon("refresh-cw").clicked() { self.system(server::reinstall); }
             if ui.item("View log").icon("file").clicked() { self.logs = Some(Default::default()); }
         });
         self.set_menu("service", open);
@@ -395,14 +401,12 @@ pub fn dress(w: &Window) {
     w.load_theme(&format!("{}{LAMPS}", logs::SKINS)).expect("the skins");
 }
 
-const FLAGS: u32 = ialos::raw::IAL_WINDOW_RESIZABLE | ialos::raw::IAL_WINDOW_HIGH_DPI | ialos::raw::IAL_WINDOW_OWN_BAR;
-
 /// Opens the window and stays with it until it is closed.
 pub fn run() -> Result<(), String> {
     const ID: &str = "com.teras.keydeck";
     // one that is open comes in front: two would write over each other's changes
     if !cfg!(feature = "demo") && !unsafe { ialos::raw::ial_only_one(ID.as_ptr().cast(), ID.len(), std::ptr::null(), 0) } { return Ok(()); }
-    let mut w = Window::with(Options { title: "KeyDeck", app_id: ID, width: 1200, height: 800, min: (NARROW + 332 + 260, 560), flags: FLAGS, ..Default::default() }).map_err(|e| e.to_string())?;
+    let mut w = Window::with(Options { title: "KeyDeck", app_id: ID, width: 1200, height: 800, min: (NARROW + 332 + 260, 560), look: WindowLook::RESIZABLE | WindowLook::HIGH_DPI | WindowLook::OWN_BAR, ..Default::default() }).map_err(|e| e.to_string())?;
     unsafe { ialos::raw::ial_listen_open(w.raw()) }; // a later start brings this one in front
     dress(&w);
     if let Ok(i) = icons::decode(include_bytes!("../../assets/icon.png")) { let i = i.to_rgba8(); w.set_icon_rgba(&i, i.width(), i.height()); }

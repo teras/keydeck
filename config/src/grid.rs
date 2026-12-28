@@ -56,8 +56,8 @@ impl App {
             _ => (3, 5, 15),
         };
         let at = ui.area("grid");
-        let side = ((at.0 - 60.0) / columns as f32 - 14.0).min((at.1 - 150.0) / rows as f32 - 14.0).clamp(44.0, 128.0);
-        ui.boxed(Layout::column().key("grid").fill().pad(20.0).gap(18.0).cross(ialos::raw::IAL_ALIGN_CENTER).align(ialos::raw::IAL_ALIGN_CENTER), |ui| {
+        let side = ((at.0 - 60.0) / columns as f32 - 14.0).min((at.1 - 150.0) / rows as f32 - 14.0).clamp(44.0, 80.0); // about as large as on a deck
+        ui.boxed(Layout::column().key("grid").fill().pad(20.0).gap(18.0).cross(ialos::Align::Center).align(ialos::Align::Center), |ui| {
             let (word, name, tab) = match &place { Place::Page(n) => ("Page", n, Tab::Pages), Place::Template(n) => ("Template", n, Tab::Templates), Place::Definition(n) => ("Button definition", n, Tab::Buttons) };
             if ui.name(name).button(name).key("title").ghost().icon(super::icon(super::TABS[tab as usize].1)).clicked() { self.tab = Some(tab); self.edit(Editing::Place); }
             ui.boxed(Layout::column().fit().gap(14.0), |ui| for r in 0..rows {
