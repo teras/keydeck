@@ -35,7 +35,7 @@ mod windows_icon_finder;
 pub(crate) use keydeck::*;
 use keydeck::context::Values;
 use std::sync::Arc;
-use ialos::{Layout, Options, Poster, Ui, Window, WindowLook};
+use ialos::{Config, Layout, Poster, Running, Ui, WindowLook};
 use model::Place;
 use std::sync::Mutex;
 
@@ -396,11 +396,16 @@ impl App {
         }
     }
 
-    /// Between two frames: what needs the window itself.
-    pub fn between(&mut self, w: &Window) {
-        if self.looks != Some(self.look_as) { w.set_dark(self.look_as.dark()); self.looks = Some(self.look_as); }
-        self.pics.arrived(w);
-        if self.close { w.quit(); }
+    /// The program's one window; it closes by its own button, and then the program is over.
+    pub fn window(&mut self, all: &ialos::App) {
+        all.window(TITLE).size(1200, 800).least(NARROW + 332 + 260, 560).look(WindowLook::OWN_BAR).show(|ui| self.view(ui));
+    }
+
+    /// Between two frames: what is asked of the application itself.
+    pub fn between(&mut self, all: &ialos::App) {
+        if self.looks != Some(self.look_as) { all.set_dark(self.look_as.dark()); self.looks = Some(self.look_as); }
+        self.pics.arrived(all);
+        if self.close { all.quit(); }
     }
 }
 
@@ -417,22 +422,25 @@ pub fn icon(name: &'static str) -> &'static str {
 }
 /// The light beside the service's state.
 const LAMPS: &str = "skin lamp { radius 4; layer { fill danger; radius 4; } }\nskin lamp.on { layer { fill success; radius 4; } }";
-pub fn dress(w: &Window) {
-    w.load_theme(&format!("{}{LAMPS}", logs::SKINS)).expect("the skins");
+pub fn dress(all: &ialos::App) {
+    all.load_theme(&format!("{}{LAMPS}", logs::SKINS)).expect("the skins");
 }
+
+/// What the window is called.
+pub const TITLE: &str = "KeyDeck";
 
 /// Opens the window and stays with it until it is closed.
 pub fn run() -> Result<(), String> {
     const ID: &str = "com.teras.keydeck";
     // one that is open comes in front: two would write over each other's changes
-    if !cfg!(feature = "demo") && !unsafe { ialos::raw::ial_only_one(ID.as_ptr().cast(), ID.len(), std::ptr::null(), 0) } { return Ok(()); }
-    let mut w = Window::with(Options { title: "KeyDeck", app_id: ID, width: 1200, height: 800, min: (NARROW + 332 + 260, 560), look: WindowLook::RESIZABLE | WindowLook::HIGH_DPI | WindowLook::OWN_BAR, ..Default::default() }).map_err(|e| e.to_string())?;
-    unsafe { ialos::raw::ial_listen_open(w.raw()) }; // a later start brings this one in front
-    dress(&w);
-    if let Ok(i) = icons::decode(include_bytes!("../../assets/icon.png")) { let i = i.to_rgba8(); w.set_icon_rgba(&i, i.width(), i.height()); }
-    *WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.poster());
+    if !cfg!(feature = "demo") && !ialos::only_one(ID, &[]) { return Ok(()); }
+    let all = Running::new(Config { id: ID, name: TITLE, ..Default::default() }).map_err(|e| e.to_string())?;
+    all.on_open(|_: &mut App, _| {}); // a later start brings this one in front
+    dress(&all);
+    if let Ok(i) = icons::decode(include_bytes!("../../assets/icon.png")) { let i = i.to_rgba8(); all.set_icon_rgba(&i, i.width(), i.height()); }
+    *WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(all.poster());
     let mut app = App::new();
-    app.between(&w); // before the first frame: it would be seen in the other colours
+    app.between(&all); // before the first frame: it would be seen in the other colours
     // whether there is still a window to tell
     let there = || WINDOW.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     server::follow(move |s| { post(move |a| a.heard(s)); there() });
@@ -440,10 +448,10 @@ pub fn run() -> Result<(), String> {
     settings::first_starts();
     app.look();
     // an error of the window's leaves what was not applied: the last whole draft is on the disk, the one in memory may be half of one
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| while w.frame(&mut app, App::view) { app.between(&w); }));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| while all.frame(&mut app, App::window) { app.between(&all); }));
     *WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = None;
     CLOCKS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    drop(w);
+    drop(all);
     if ran.is_err() { return Err("Internal error in the window; what was not applied is kept".into()); }
     app.keep();
     Ok(())

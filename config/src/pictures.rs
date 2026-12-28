@@ -5,7 +5,7 @@
 
 use crate::render::{self, Colors, Visual};
 use crate::PressEffectConfig;
-use ialos::{Image, Window};
+use ialos::Image;
 use image::RgbaImage;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -77,19 +77,19 @@ impl Pictures {
     pub fn file(&mut self, p: &std::path::Path) -> Option<Image> { self.get(&format!("file {}", p.display()), || Wanted::File(p.into())) }
 
     /// Takes what was drawn since the last frame, and frees the oldest of too many.
-    pub fn arrived(&mut self, w: &Window) {
+    pub fn arrived(&mut self, all: &ialos::App) {
         self.frame += 1;
         while let Ok((k, i)) = self.came.try_recv() {
-            let s = i.and_then(|i| w.image_rgba(&i, i.width(), i.height()).ok()).map_or(State::None, State::Here);
+            let s = i.and_then(|i| all.image_rgba(&i, i.width(), i.height()).ok()).map_or(State::None, State::Here);
             if let Some((State::Here(i), _)) = self.known.insert(k, (s, self.frame)) { self.old.push((self.frame, i)); }
             super::wake();
         }
         let now = self.frame;
-        self.old.retain(|(at, i)| { let keep = at + 2 > now; if !keep { w.free_image(*i); } keep });
+        self.old.retain(|(at, i)| { let keep = at + 2 > now; if !keep { all.free_image(*i); } keep });
         if self.known.len() > KEPT + 200 {
             let mut old: Vec<_> = self.known.iter().filter(|(_, (s, u))| !matches!(s, State::Coming) && u + 2 < self.frame).map(|(k, (_, u))| (*u, k.clone())).collect();
             old.sort();
-            for (_, k) in old.into_iter().take(self.known.len() - KEPT) { if let Some((State::Here(i), _)) = self.known.remove(&k) { w.free_image(i); } }
+            for (_, k) in old.into_iter().take(self.known.len() - KEPT) { if let Some((State::Here(i), _)) = self.known.remove(&k) { all.free_image(i); } }
         }
     }
     /// The files may be others now: they are read again.

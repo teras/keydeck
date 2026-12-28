@@ -294,7 +294,7 @@ impl App {
         ui.separator();
         part(ui, "Backup", "The configuration, the icons and the devices, in one ZIP file.", |ui| ui.row(|ui| {
             if ui.button("Save...").key("save backup").clicked() {
-                ui.choose_files(Files::save().filter("ZIP archive", "zip").at("keydeck-backup.zip"), |a: &mut App, f| if let Some(p) = f.into_iter().next() { a.export(p); });
+                ui.choose_files(Files::save().filter("ZIP archive", "zip").name("keydeck-backup.zip"), |a: &mut App, f| if let Some(p) = f.into_iter().next() { a.export(p); });
             }
             if ui.button("Restore...").key("restore backup").clicked() {
                 ui.choose_files(Files::open().filter("ZIP archive", "zip"), |a: &mut App, f| if let Some(p) = f.into_iter().next() { a.import(p); });
