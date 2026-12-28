@@ -6,17 +6,15 @@
 use super::model;
 use crate::render::Colors;
 use crate::KeyDeckConf;
-use ialos::{Layout, Ui};
+use ialos::{Answer, Layout, Ui};
 use indexmap::IndexMap;
 use std::collections::HashSet;
-
-/// A colour that is being picked: what it was at first, and what is written of it now.
-struct Picked { key: String, from: Option<String>, rgb: [u8; 3], now: Option<String> }
 
 /// What the editors choose from, and what is open in them. The first part is made again in every frame.
 #[derive(Default)]
 pub struct Form {
-    picked: Option<Picked>,
+    /// What was written of a colour when its picker opened: a name, or nothing, that Cancel gives back.
+    before: Option<String>,
     pub pages: Vec<String>,
     /// Each with its parameters and their first values.
     pub macros: IndexMap<String, IndexMap<String, String>>,
@@ -82,22 +80,21 @@ impl Form {
         if s.is_empty() { *v = None; return true; }
         match s.parse::<N>() { Ok(n) if n >= least && n <= most => { *v = Some(n); true } _ => false }
     }
-    /// A colour as it is written, a name of the configuration too, and the same picked.
-    pub fn color(&mut self, ui: &mut Ui, key: &str, name: &str, c: &mut Option<String>, hint: &str) -> bool {
+    /// A colour as it is written, a name of the configuration too, and the same picked; `none`: that there is none may be picked too.
+    pub fn color(&mut self, ui: &mut Ui, key: &str, name: &str, c: &mut Option<String>, hint: &str, none: bool) -> bool {
         let mut s = c.clone().unwrap_or_default();
         let known = crate::render::color(&s, &self.colors);
         let mut rgb = known.as_ref().map_or([136, 136, 136], |(r, g, b)| [*r, *g, *b]);
         let mut r = false;
         ui.scope(key, |ui| ui.row(|ui| {
-            let was = rgb;
-            if ui.color(name, &mut rgb).changed() {
-                // what it was before it was picked, a name or nothing, comes back with its colour: Cancel gives that
-                if !self.picked.as_ref().is_some_and(|p| p.key == key && p.now == *c) { self.picked = Some(Picked { key: key.into(), from: c.clone(), rgb: was, now: None }); }
-                let p = self.picked.as_mut().unwrap();
-                p.now = if rgb == p.rgb { p.from.clone() } else { Some(format!("0x{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])) };
-                s = p.now.clone().unwrap_or_default();
-                r = true;
-            }
+            // what is no colour, or a wrong one, is shown as none
+            let button = ui.color(name, &mut rgb).unset(known.is_err());
+            let picked = if none { button.clearable() } else { button }.changed();
+            if ui.answered(name, Answer::CLICKED) { self.before = c.clone(); } // it opens
+            let now = if ui.answered(name, Answer::CANCELLED) { Some(self.before.clone().unwrap_or_default()) }
+                else if ui.answered(name, Answer::CLEARED) { Some(String::new()) }
+                else { picked.then(|| format!("0x{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])) };
+            if let Some(now) = now.filter(|n| *n != s) { s = now; r = true; }
             let t = ui.input("text", &mut s).placeholder(hint).invalid(!s_is_empty(c) && known.is_err()).show();
             self.typed |= t.focused;
             r |= t.changed;

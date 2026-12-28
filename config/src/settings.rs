@@ -256,7 +256,7 @@ impl App {
         let mut c = part(ui, "A pressed button", "On the decks that say when a button goes down.", |ui| { ui.name("Effect"); one_of(ui, "effect", &mut k, &[(0, "Moves"), (1, "Shrinks"), (2, "Sinks in")]) });
         if c { px = [4.0, 4.0, 2.0][k]; }
         c |= part(ui, &format!("By {px} pixels"), "", |ui| ui.name("Pixels").slider("pixels", &mut px, 1.0..=10.0, 1.0));
-        c |= part(ui, "Its edge", "", |ui| colors.color(ui, "edge", "Pick the edge's colour", &mut line, "By itself"));
+        c |= part(ui, "Its edge", "", |ui| colors.color(ui, "edge", "Pick the edge's colour", &mut line, "By itself", true));
         if c {
             let (pixels, border_color) = (px as u32, line);
             g.press_effect = match k { 0 => PressEffectConfig::Shift { pixels, border_color }, 1 => PressEffectConfig::Shrink { pixels, border_color }, _ => PressEffectConfig::Emboss { pixels, border_color } };
@@ -322,7 +322,7 @@ impl App {
         let names: Vec<String> = self.conf.colors.iter().flat_map(|c| c.keys()).cloned().collect();
         let did = self.names(ui, "colours", "Colours", &names, None, &|a, n, old| model::check_name(a.conf.colors.as_ref().unwrap_or(&Default::default()), n, old), &mut |a, ui, n| {
             let mut c = a.conf.colors.as_ref().and_then(|c| c.get(n)).cloned();
-            if a.form.color(ui, "value", "Pick the colour", &mut c, "0xRRGGBB") { if let Some(m) = &mut a.conf.colors { m.insert(n.into(), c.unwrap_or_default()); } }
+            if a.form.color(ui, "value", "Pick the colour", &mut c, "0xRRGGBB", false) { if let Some(m) = &mut a.conf.colors { m.insert(n.into(), c.unwrap_or_default()); } }
         });
         let c = self.conf.colors.get_or_insert_default();
         match did {

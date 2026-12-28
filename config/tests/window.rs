@@ -448,6 +448,39 @@ fn the_window() {
     assert!(u.detailed("Main", 12).background.is_some());
     u.click(BUTTON, "Cancel");
     assert!(u.button("Main", 12).is_none(), "{:?}", u.button("Main", 12));
+    // a name comes back as it was written; what was taken before is what the next Cancel gives; and none is picked
+    let red = |u: &User| u.conf().buttons.as_ref().unwrap()["mute"].background.clone();
+    let pick = |u: &mut User, x: f32| { u.click(BUTTON, "Pick the background"); let at = u.w().find(Role::Slider, "Saturation and brightness")[0]; u.w().press((at.0 + x, at.1)); u.w().release(); };
+    u.click(ROW, "Buttons");
+    u.click(ROW, "mute");
+    assert_eq!(red(&u).as_deref(), Some("red"));
+    pick(&mut u, 0.0);
+    assert!(red(&u).unwrap().starts_with("0x"), "while it is picked");
+    u.w().key("Escape");
+    assert_eq!(red(&u).as_deref(), Some("red"));
+    pick(&mut u, 10.0);
+    u.click(BUTTON, "OK");
+    let taken = red(&u);
+    pick(&mut u, 40.0);
+    assert_ne!(red(&u), taken);
+    u.png("20-colour");
+    u.click(BUTTON, "Cancel");
+    assert_eq!(red(&u), taken, "not the name of before");
+    u.click(BUTTON, "Pick the background");
+    u.click(BUTTON, "No color");
+    assert_eq!(red(&u), None);
+    u.step(2);
+    u.png("21-no-colour");
+    u.click(BUTTON, "Cancel");
+    assert_eq!(red(&u), taken);
+    if let Some(b) = u.t.data.conf.buttons.as_mut().and_then(|b| b.get_mut("mute")) { b.background = Some("red".into()); }
+    u.click(ROW, "Global");
+    u.w().resize(1200, 1400);
+    u.step(3);
+    u.click(BUTTON, "Pick the colour");
+    assert!(!u.w().has(BUTTON, "No color"), "a named one is a colour");
+    u.w().key("Escape");
+    u.w().resize(1200, 800);
     u.w().key_with("s", ialos::Mod::CTRL);
     assert!(!draft.exists() && !u.t.data.changed());
 

@@ -53,9 +53,9 @@ impl App {
             changed |= self.icon(ui, &mut b, off);
             changed |= actions::list(ui, &mut self.form, "do", "When it is pressed", b.actions.get_or_insert_default(), 0, off);
             let form = &mut self.form;
-            changed |= part(ui, "Text colour", "", |ui| form.color(ui, "fg", "Pick the text's colour", &mut b.text_color, "White"));
-            changed |= part(ui, "Background", "", |ui| form.color(ui, "bg", "Pick the background", &mut b.background, "None"));
-            changed |= part(ui, "Outline", "Round the letters.", |ui| form.color(ui, "line", "Pick the outline", &mut b.outline, "None"));
+            changed |= part(ui, "Text colour", "", |ui| form.color(ui, "fg", "Pick the text's colour", &mut b.text_color, "White", true));
+            changed |= part(ui, "Background", "", |ui| form.color(ui, "bg", "Pick the background", &mut b.background, "None", true));
+            changed |= part(ui, "Outline", "Round the letters.", |ui| form.color(ui, "line", "Pick the outline", &mut b.outline, "None", true));
             changed |= part(ui, "Font size", "", |ui| size(ui, form, &mut b));
             changed |= ui.checkbox3("Drawn again at every tick", &mut b.dynamic);
             ui.row(|ui| {
@@ -252,7 +252,7 @@ fn graphic(ui: &mut Ui, form: &mut Form, path: &str, d: &mut DrawConfig, off: bo
         c = true;
     }
     match &mut d.color_map {
-        None => c |= form.color(ui, "color", "Pick the colour", &mut d.color, "White"),
+        None => c |= form.color(ui, "color", "Pick the colour", &mut d.color, "White", false),
         Some(m) => {
             let mut gone = None;
             let (added, ()) = adding(ui, "From this percent on", (!off).then_some("Add a colour"), |ui| for (i, ColorMapEntry::Array([at, colour])) in m.iter_mut().enumerate() {
@@ -260,7 +260,7 @@ fn graphic(ui: &mut Ui, form: &mut Form, path: &str, d: &mut DrawConfig, off: bo
                     let mut p = at.as_f64();
                     ui.boxed(Layout::column().width(64.0), |ui| if form.number(ui, "at", &mut p, "0", 0.0, 100.0) { *at = Value::from(p.unwrap_or(0.0)); c = true; });
                     let mut s = colour.as_str().map(str::to_string);
-                    if form.color(ui, "of", "Pick the colour", &mut s, "#ffffff") { *colour = Value::from(s.unwrap_or_default()); c = true; }
+                    if form.color(ui, "of", "Pick the colour", &mut s, "#ffffff", false) { *colour = Value::from(s.unwrap_or_default()); c = true; }
                     if ui.icon_button("x", "Remove").clicked() { gone = Some(i); }
                 }); form.seen(ui, &format!("{path}/map {i}")); });
             });
