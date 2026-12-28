@@ -597,7 +597,7 @@ mod tests {
         let conf: KeyDeckConf = serde_yaml_ng::from_str("
 macros:
   far: {params: {to: Main}, actions: [{jump: '${to}'}, {macro: far}]}
-  odd: {actions: [{try: [{wait_for: timer}]}]}
+  odd: {actions: [{try: [{wait_for: nothing}]}]}
 default:
   Main:
     button1: {actions: [{macro: far, to: Nowhere}, {macro: far}, {macro: odd}, {macro: gone}]}
@@ -606,7 +606,7 @@ default:
         let mut r = ValidationResult { success: true, config_path: String::new(), summary: None, errors: vec![], warnings: vec![], unreferenced_icons: vec![], services_tested: vec![] };
         validate_page_references(&conf, &mut r, true);
         let all: Vec<_> = r.errors.iter().map(|e| e.message.as_str()).collect();
-        for want in ["'Nowhere'", "'timer'", "'gone'", "Nokey", "'Away'"] { assert!(all.iter().any(|m| m.contains(want)), "{want} in {all:#?}"); }
+        for want in ["'Nowhere'", "'nothing'", "'gone'", "Nokey", "'Away'"] { assert!(all.iter().any(|m| m.contains(want)), "{want} in {all:#?}"); }
         assert_eq!(all.len(), 5, "{all:#?}");
     }
 }

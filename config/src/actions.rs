@@ -8,8 +8,8 @@ use super::model;
 use crate::{Action, MacroCall};
 use ialos::{Layout, Ui};
 
-const EVENTS: [(&str, &str); 6] = [("focus", "The focus moves to another window"), ("page", "This deck shows another page"), ("tick", "The next tick"), ("sleep", "The computer sleeps or wakes"),
-    ("newdevice", "A deck is connected"), ("removeddevice", "A deck is disconnected")];
+const EVENTS: [(&str, &str); 7] = [("focus", "The focus moves to another window"), ("page", "This deck shows another page"), ("tick", "The next tick"), ("sleep", "The computer sleeps or wakes"),
+    ("newdevice", "A deck is connected"), ("removeddevice", "A deck is disconnected"), ("timer", "A wait ends, of another press")];
 
 /// The list with its name and a button that adds. True when something changed.
 pub fn list(ui: &mut Ui, form: &mut Form, path: &str, name: &str, v: &mut Vec<Action>, first: usize, off: bool) -> bool {

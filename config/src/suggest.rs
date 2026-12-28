@@ -59,8 +59,10 @@ pub fn offers(t: &str, caret: usize, services: &[String]) -> Option<(usize, Vec<
     }
     let c = before.rfind(':')?;
     let word = before[c + 1..].to_lowercase();
-    // a time such as 10:30 is no emoji
-    if word.len() < 2 || !word.chars().all(|c| c.is_alphanumeric() || c == '_') || before[..c].ends_with(|c: char| c.is_ascii_digit()) { return None; }
+    // a letter after it, and before it nothing, a space, a new line or another emoji: not 10:30, nor CPU:a
+    let left = &before[..c];
+    let apart = left.is_empty() || left.ends_with(char::is_whitespace) || left.ends_with("\\n") || left.ends_with(|c: char| c as u32 >= 0x203c);
+    if !apart || !word.starts_with(char::is_alphabetic) || !word.chars().all(|c| c.is_alphanumeric() || c == '_') { return None; }
     let v: Vec<Offer> = EMOJI.iter().filter(|(_, n)| n.contains(&word)).take(MOST + 1).map(|(e, n)| offer(e, n, e.to_string(), false)).collect();
     (!v.is_empty()).then_some((c, v))
 }
@@ -119,7 +121,9 @@ mod tests {
         assert_eq!(at("${service:cpu} "), None);
         assert_eq!(at("10:30"), None);
         assert!(at("go :smil").unwrap().1.len() > 3);
-        assert_eq!(at(":s"), None, "one letter finds too many");
+        assert!(at("go :s").unwrap().1.len() > 3, "from one letter on");
+        for t in [":s", "CPU\\n:s", "\u{1f600}:s", "\u{2764}\u{fe0f}:s"] { assert!(at(t).is_some(), "{t}"); }
+        for t in [":", "CPU:", "CPU: ", "CPU: 4", "CPU:a", "10:3", "10:a", "at :3"] { assert_eq!(at(t), None, "{t}"); }
         assert_eq!(offers("\u{3b1}$", 1, &[]), None, "a place inside a letter");
     }
 }

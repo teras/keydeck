@@ -655,13 +655,13 @@ impl PagedDevice {
             }
             match action {
                 Action::Wait { wait } => {
-                    let timer = self.time_manager.schedule_timer(self.serial.clone(), seconds(wait as f64));
+                    let timer = self.time_manager.schedule_timer(self.serial.clone(), seconds(wait as f64), true);
                     self.paused.borrow_mut().push(Paused { frames, timer, event: None, of_tick });
                     return Ok(());
                 }
                 Action::WaitFor { wait_for_event, timeout } => match WaitEventType::from_str(&wait_for_event) {
                     Ok(event) => {
-                        let timer = self.time_manager.schedule_timer(self.serial.clone(), seconds(timeout.unwrap_or(1.0)));
+                        let timer = self.time_manager.schedule_timer(self.serial.clone(), seconds(timeout.unwrap_or(1.0)), false);
                         self.paused.borrow_mut().push(Paused { frames, timer, event: Some(event), of_tick });
                         return Ok(());
                     }

@@ -495,6 +495,7 @@ Buttons support multiple actions, executed in sequence:
   - **newdevice**: Waits for a new device to connect
   - **removeddevice**: Waits for a device to disconnect
   - **page**: Waits for this device to show another page
+  - **timer**: Waits for a `wait` on this device to end, of another press or of `on_tick`
 
   **Examples:**
 
@@ -750,6 +751,7 @@ The following events are dispatched by the system and can be waited for using `w
 | `newdevice` | New device connected | Central event loop (`src/server.rs`) |
 | `removeddevice` | Device disconnected | Central event loop (`src/server.rs`) |
 | `page` | This device shows another page | Central event loop (`src/server.rs`) |
+| `timer` | A `wait` on this device ends | Central event loop (`src/server.rs`) |
 
 **Event Behavior:**
 - All events are dispatched through the central event loop (`src/server.rs`)

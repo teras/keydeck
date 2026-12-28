@@ -196,10 +196,19 @@ fn the_server() {
 
     actions(&e);
 
+    // the end of a `wait` of another press; not its own, nor the end of what a `wait_for` waits
+    reload("default:\n  Second:\n    button4: {background: '0x040506'}\n    button1: {actions: [{wait: 0.4}, {set: own=1}]}\n    button2: {actions: [{wait_for: timer, timeout: 5}, {set: timed=1}]}\n    button3: {actions: [{wait: 0.05}, {try: [{wait_for: timer, timeout: 0.2}, {set: wrongly=1}], else: [{set: alone=1}]}]}\n");
+    until("the timers' configuration", || colour(4) == Some([4, 5, 6]));
+    let is = |n: &str| e.variable(n).is_some();
+    deck::press(3); until("no timer but its own", || is("alone")); assert!(!is("wrongly"));
+    let from = Instant::now();
+    deck::press(1); std::thread::sleep(Duration::from_millis(100)); deck::press(2);
+    until("the other's timer", || is("timed"));
+    assert!(from.elapsed() >= Duration::from_millis(390) && from.elapsed() < Duration::from_secs(3), "{:?}", from.elapsed());
     // it ends while the user is asked too
     deck::answer(false);
-    reload("default:\n  Second: {button1: {actions: [{key: a}]}}\n");
-    until("the last configuration", || colour(1).is_none());
+    reload("default:\n  Second: {button1: {background: '0x070809', actions: [{key: a}]}}\n");
+    until("the last configuration", || colour(1) == Some([7, 8, 9]));
     deck::press(1); until("the question at the end", deck::asked);
     let from = Instant::now();
     deck::send(DeviceEvent::Exit);

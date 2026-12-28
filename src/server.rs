@@ -450,8 +450,12 @@ pub fn start_server() {
                 }
                 forget_all_devices(&known_devices);
             }
-            DeviceEvent::TimerComplete { sn, id } => {
+            DeviceEvent::TimerComplete { sn, id, of_wait } => {
                 if let Some(device) = devices.get(&sn) {
+                    // first who waits for it: what goes on after its own `wait` may ask for the next one
+                    if of_wait {
+                        device.check_pending_event(&crate::event::WaitEventType::Timer);
+                    }
                     device.timer_ended(id);
                 }
                 verbose_log!("Timer completed for device {}", sn);

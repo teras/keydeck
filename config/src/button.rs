@@ -49,7 +49,7 @@ impl App {
         let mut b = f.button.clone().unwrap_or_else(model::empty_button);
         let mut changed = false;
         ui.enabled(!off, |ui| ui.boxed(Layout::column().gap(16.0), |ui| {
-            changed |= part(ui, "Text", "$ offers values such as the time or a service, : and two letters an emoji. \\n is a new line.", |ui| self.button_text(ui, &mut b));
+            changed |= part(ui, "Text", "$ offers values such as the time or a service, : and a letter an emoji. \\n is a new line.", |ui| self.button_text(ui, &mut b));
             changed |= self.icon(ui, &mut b, off);
             changed |= actions::list(ui, &mut self.form, "do", "When it is pressed", b.actions.get_or_insert_default(), 0, off);
             let form = &mut self.form;

@@ -73,8 +73,8 @@ pub enum DeviceEvent {
     /// System is going to sleep/will awake
     Sleep { sleep: bool },
 
-    /// Timer completed for a wait action
-    TimerComplete { sn: String, id: u64 },
+    /// Timer completed: of a `wait`, or the most that a `wait_for` waits
+    TimerComplete { sn: String, id: u64, of_wait: bool },
 
     /// A device shows another page
     PageShown { sn: String },
@@ -94,6 +94,7 @@ pub enum WaitEventType {
     Sleep,
     NewDevice,
     RemovedDevice,
+    Timer,
 }
 
 impl WaitEventType {
@@ -105,6 +106,7 @@ impl WaitEventType {
             "sleep" => Ok(WaitEventType::Sleep),
             "newdevice" => Ok(WaitEventType::NewDevice),
             "removeddevice" => Ok(WaitEventType::RemovedDevice),
+            "timer" => Ok(WaitEventType::Timer),
             _ => Err(format!("Unsupported waitFor event type: '{}'", s)),
         }
     }
@@ -117,6 +119,7 @@ impl WaitEventType {
             WaitEventType::Sleep => "sleep",
             WaitEventType::NewDevice => "newdevice",
             WaitEventType::RemovedDevice => "removeddevice",
+            WaitEventType::Timer => "timer",
         }
     }
 }

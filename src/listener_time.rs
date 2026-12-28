@@ -68,10 +68,10 @@ impl TimeManager {
         self.events.1.notify_one();
     }
 
-    /// A timer for a device; its number, which its end has too.
-    pub fn schedule_timer(&self, sn: String, duration: Duration) -> u64 {
+    /// A timer for a device, of a `wait` or of the most that a `wait_for` waits; its number, which its end has too.
+    pub fn schedule_timer(&self, sn: String, duration: Duration, of_wait: bool) -> u64 {
         let id = self.timers.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        self.put(duration, DeviceEvent::TimerComplete { sn, id });
+        self.put(duration, DeviceEvent::TimerComplete { sn, id, of_wait });
         id
     }
 
