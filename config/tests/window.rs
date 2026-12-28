@@ -152,8 +152,18 @@ fn the_window() {
     assert!(u.t.data.changed());
     u.t.key_with("s", ialos::Mod::CTRL);
     assert!(!u.t.data.changed() && u.t.data.error.is_none(), "{:?}", u.t.data.error);
+    u.step(1);
+    let when = format!("Applied {}", u.t.data.applied.clone().unwrap());
+    assert!(!u.t.find_any(&when).is_empty(), "when it was");
     assert!(u.file().contains("what: kate"), "{}", u.file());
     until("the deck shows it", || deck::shown(8).is_some());
+
+    // the panel put away; it comes back with what is to be edited
+    u.click(BUTTON, "Hide the properties");
+    assert!(u.t.data.hidden && !u.t.has(FIELD, "What it says"));
+    u.png("19-hidden");
+    u.click(BUTTON, "9");
+    assert!(!u.t.data.hidden && u.t.has(FIELD, "What it says"));
 
     // an inherited button, changed here; emptied again
     u.click(BUTTON, "5");
@@ -269,6 +279,13 @@ fn the_window() {
     u.click(ROW, "Macros");
     u.click(ROW, "open");
     u.png("7-macro");
+    let more = u.t.find(ROW, "what")[0];
+    let dots = u.t.find(BUTTON, "More").into_iter().min_by(|a, b| ((a.0 - more.0).abs() + (a.1 - more.1).abs()).total_cmp(&((b.0 - more.0).abs() + (b.1 - more.1).abs()))).unwrap();
+    u.t.press(dots); u.t.release(); u.step(1);
+    u.click(ITEM, "Delete");
+    assert!(u.t.has(DIALOG, "Delete the parameter \"what\"?"));
+    u.click(BUTTON, "Cancel");
+    assert!(u.conf().macros.as_ref().unwrap()["open"].params.as_ref().unwrap().contains_key("what"));
     u.click(ROW, "Global");
     let conf = store::text(u.conf()).unwrap();
     u.click(TAB, "Dark");
@@ -301,7 +318,7 @@ fn the_window() {
     // the log, the clean-up, the pictures' chooser
     u.click(ROW, "Global");
     u.png("15-global");
-    std::fs::write(keydeck::get_log_path(), "[03:58:10.797] Starting KeyDeck\n[03:58:10.800] WARNING: a warning\n[03:58:11.000] ERROR: an error\n  with more of it\n").unwrap();
+    std::fs::write(keydeck::get_log_path(), "[03:58:10.797] Starting KeyDeck\n[03:58:10.800] WARNING: a warning\n[03:58:11.000] ERROR: an error\n  with more of it\n[03:59:12.000] a long line: {}\n".replace("{}", &format!("{}{}", "word ".repeat(60), "THE-END-".repeat(8)))).unwrap();
     u.click(BUTTON, "Running");
     assert!(u.t.has(ITEM, "Stop") && u.t.has(ITEM, "Reinstall service"));
     u.png("18-service");
@@ -318,9 +335,17 @@ fn the_window() {
     std::thread::sleep(Duration::from_millis(300));
     u.step(2);
     u.png("11-log");
-    assert!(!u.t.find_any("4 of 4").is_empty());
+    assert!(!u.t.find_any("5 of 5").is_empty());
+    assert!(!u.t.find_any(&"THE-END-".repeat(8)).is_empty(), "the whole of a long line");
+    u.t.click(FIELD, "Search");
+    u.t.type_text("03:59");
+    assert!(!u.t.find_any("1 of 5").is_empty(), "by its time too");
+    u.t.type_text("nothing");
+    assert!(!u.t.find_any("No line is like this").is_empty());
+    u.t.key_with("a", ialos::Mod::CTRL);
+    u.t.key("Backspace");
     u.click(TAB, "Errors");
-    assert!(!u.t.find_any("2 of 4").is_empty(), "an error, with all of its lines");
+    assert!(!u.t.find_any("2 of 5").is_empty(), "an error, with all of its lines");
     assert!(u.t.has(DIALOG, "Log"));
     u.t.key("Escape");
     u.t.data.edit(Editing::Place);

@@ -33,7 +33,7 @@ fn rows(ui: &mut Ui, form: &mut Form, path: &str, v: &mut Vec<Action>, off: bool
         let mut open = form.open.contains(&here);
         ui.boxed(Layout::column().gap(8.0).pad(6.0).skin("card").key("item"), |ui| {
             ui.boxed(Layout::row().gap(4.0), |ui| {
-                if ui.pressable("head", false, |ui| { ui.icon(if open { "chevron-down" } else { "chevron-right" }); ui.text(model::summary(&v[i]), ialos::TextOptions { max_lines: 1, ..Default::default() }); }) { open = !open; }
+                if ui.pressable("head", false, |ui| { ui.icon(if open { "chevron-down" } else { "chevron-right" }); ui.text(format!("{}. {}", i + 1, model::summary(&v[i])), ialos::TextOptions { max_lines: 1, ..Default::default() }); }) { open = !open; }
                 if !off {
                     if ui.icon_button("x", "Remove").clicked() { gone = Some(i); }
                 }
@@ -156,6 +156,7 @@ fn shortcut(ui: &mut Ui, form: &mut Form, path: &str, key: &mut String, off: boo
             if ui.button("Cancel").clicked() { form.recording = None; }
         } else {
             c |= form.text(ui, "key", key, "LCtrl+LShift+t");
+            if !off && !key.is_empty() && ui.icon_button("x", "Clear").clicked() { key.clear(); c = true; }
             if !off && ui.button("Record").clicked() { form.recording = Some((path.into(), vec![])); }
         }
     });

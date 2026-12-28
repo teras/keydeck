@@ -20,7 +20,16 @@ pub struct Offer { pub shown: String, pub about: String, /// What it writes.
     pub more: bool }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Suggest { key: String, /// The bytes that a choice replaces.
-    from: usize, to: usize, offers: Vec<Offer>, at: usize }
+    from: usize, to: usize, offers: Vec<Offer>, at: usize, /// There are more than these.
+    rest: bool }
+impl Suggest {
+    fn new(key: &str, t: &str, caret: usize, services: &[String]) -> Option<Suggest> {
+        let (from, mut offers) = offers(t, caret, services)?;
+        let rest = offers.len() > MOST;
+        offers.truncate(MOST);
+        Some(Suggest { key: key.into(), from, to: caret, offers, at: 0, rest })
+    }
+}
 
 /// What may be written at the caret, and from where.
 pub fn offers(t: &str, caret: usize, services: &[String]) -> Option<(usize, Vec<Offer>)> {
@@ -42,7 +51,7 @@ pub fn offers(t: &str, caret: usize, services: &[String]) -> Option<(usize, Vec<
                         "env" => { env = { let mut v: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect(); v.sort(); v }; env.iter().map(|s| (s.as_str(), "")).collect() }
                         _ => vec![],
                     };
-                    of.into_iter().filter(|(n, _)| n.to_lowercase().contains(&w)).map(|(n, a)| offer(n, a, format!("${{{kind}:{n}}}"), false)).take(MOST).collect()
+                    of.into_iter().filter(|(n, _)| n.to_lowercase().contains(&w)).map(|(n, a)| offer(n, a, format!("${{{kind}:{n}}}"), false)).take(MOST + 1).collect()
                 }
             };
             return (!v.is_empty()).then_some((d, v));
@@ -52,7 +61,7 @@ pub fn offers(t: &str, caret: usize, services: &[String]) -> Option<(usize, Vec<
     let word = before[c + 1..].to_lowercase();
     // a time such as 10:30 is no emoji
     if word.len() < 2 || !word.chars().all(|c| c.is_alphanumeric() || c == '_') || before[..c].ends_with(|c: char| c.is_ascii_digit()) { return None; }
-    let v: Vec<Offer> = EMOJI.iter().filter(|(_, n)| n.contains(&word)).take(MOST).map(|(e, n)| offer(e, n, e.to_string(), false)).collect();
+    let v: Vec<Offer> = EMOJI.iter().filter(|(_, n)| n.contains(&word)).take(MOST + 1).map(|(e, n)| offer(e, n, e.to_string(), false)).collect();
     (!v.is_empty()).then_some((c, v))
 }
 
@@ -70,7 +79,7 @@ pub fn field(ui: &mut Ui, form: &mut Form, key: &str, t: &mut String, hint: &str
     form.note(r.focused);
     let mut changed = r.changed;
     if r.changed {
-        form.suggest = offers(t, ui.caret(key), &form.services).map(|(from, offers)| Suggest { key: key.into(), from, to: ui.caret(key), offers, at: 0 });
+        form.suggest = Suggest::new(key, t, ui.caret(key), &form.services);
     }
     let Some(s) = form.suggest.clone().filter(|s| s.key == key) else { return changed };
     let mut open = true;
@@ -78,6 +87,7 @@ pub fn field(ui: &mut Ui, form: &mut Form, key: &str, t: &mut String, hint: &str
         for (i, o) in s.offers.iter().enumerate() {
             if ui.pressable(&format!("{} {}", o.shown, o.about), i == s.at, |ui| { ui.label(&o.shown); ui.spacer(); ui.caption(&o.about); }) { take = Some(i); }
         }
+        if s.rest { ui.caption("There are more: keep typing"); }
     })));
     if !open && take.is_none() { form.suggest = None; }
     if let Some(o) = take.and_then(|i| s.offers.get(i)) {
@@ -87,7 +97,7 @@ pub fn field(ui: &mut Ui, form: &mut Form, key: &str, t: &mut String, hint: &str
             t.replace_range(s.from..end, &o.text);
             let caret = s.from + o.text.len();
             ui.select_text(key, caret..caret);
-            form.suggest = if o.more { offers(t, caret, &form.services).map(|(from, offers)| Suggest { key: key.into(), from, to: caret, offers, at: 0 }) } else { None };
+            form.suggest = if o.more { Suggest::new(key, t, caret, &form.services) } else { None };
             changed = true;
         }
     }

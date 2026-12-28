@@ -194,7 +194,13 @@ impl App {
             Some(Did::Add(n)) => { v.insert(n, String::new()); c = true; }
             Some(Did::Rename(o, n)) => { model::rename(&mut v, &o, &n); rename_parameter(&mut m.actions, &o, &n); c = true; }
             Some(Did::Copy(n)) => { super::lists::copy(&mut v, &n); c = true; }
-            Some(Did::Delete(n)) => { v.shift_remove(&n); c = true; }
+            Some(Did::Delete(n)) => {
+                let of = name.to_string();
+                self.ask(format!("Delete the parameter \"{n}\"?"), "", "Delete", move |a| if let Some(m) = a.conf.macros.as_mut().and_then(|m| m.get_mut(&of)) {
+                    if let Some(p) = &mut m.params { p.shift_remove(&n); }
+                    if m.params.as_ref().is_some_and(|p| p.is_empty()) { m.params = None; }
+                });
+            }
             Some(Did::Move(a, b)) => { model::reorder(&mut v, a, b); c = true; }
             Some(Did::Choose(_)) | None => {}
         }

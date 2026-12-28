@@ -106,7 +106,7 @@ impl App {
         let dir = crate::get_icon_dir_path();
         let mut take: Option<Option<String>> = None;
         let img = b.icon.as_ref().and_then(|i| crate::render::find(i, Some(&dir))).and_then(|p| self.pics.file(&p));
-        part(ui, "Icon", "A picture can be dropped here from another program.", |ui| {
+        part(ui, "Icon", &format!("A picture can be dropped here from another program. They are kept in {}", dir.display()), |ui| {
             ui.boxed(Layout::row().gap(8.0).key("icon"), |ui| {
                 let pressed = if img.is_some() { ui.tip("Choose an icon").image_button("Choose an icon", img, 52.0, 52.0, false, None) } else { ui.icon_button("image", "Choose an icon").clicked() };
                 if pressed { self.icons.open = !self.icons.open; self.icons.search.clear(); }

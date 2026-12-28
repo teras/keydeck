@@ -74,7 +74,9 @@ impl App {
         // the configuration is taken out while its parts are lent
         let conf = std::mem::take(&mut self.conf);
         let f = model::find(&conf, &self.serial(), place, n);
-        let img = f.button.as_ref().and_then(|b| self.look_of(&conf, b, n));
+        // a definition that is not there: its name
+        let name = f.definition.as_ref().filter(|_| f.button.is_none()).map(|d| crate::Button { text: Some(crate::TextConfig::Simple(d.clone())), ..model::empty_button() });
+        let img = f.button.as_ref().or(name.as_ref()).and_then(|b| self.look_of(&conf, b, n));
         let leads = if self.walk { f.button.as_ref().and_then(|b| model::leads(&conf, &self.serial(), b)) } else { None };
         self.conf = conf;
         let edge = match (&f.source, &f.definition) {
@@ -89,7 +91,7 @@ impl App {
         ui.tip(&match (&f.source, &f.definition) {
             (Source::Nowhere, _) => format!("Button {n}: empty"),
             (Source::Template(t), _) => format!("Button {n}: from the template {t}"),
-            (Source::Here, Some(d)) => format!("Button {n}: the definition {d}"),
+            (Source::Here, Some(d)) => format!("Button {n}: the definition {d}{}", if f.button.is_none() { ", which is not there" } else { "" }),
             (Source::Here, None) => format!("Button {n}"),
         });
         if ui.image_button(&key, img, side, side, on, edge) {

@@ -107,6 +107,36 @@ impl Logs {
     }
 }
 
+/// The parts of a text that are as wide as so many signs, broken after a space where there is one in the second half.
+fn parts(t: &str, most: usize) -> Vec<&str> {
+    let (mut out, mut from, mut wide, mut space) = (vec![], 0, 0, None);
+    for (i, c) in t.char_indices() {
+        let w = if c as u32 >= 0x1100 { 2 } else { 1 }; // the signs of the east and the emoji take two places
+        if wide + w > most && i > from {
+            let to = space.filter(|(_, at)| *at * 2 > most).map_or(i, |(s, _)| s);
+            out.push(&t[from..to]);
+            wide = t[to..i].chars().map(|c| if c as u32 >= 0x1100 { 2 } else { 1 }).sum();
+            (from, space) = (to, None);
+        }
+        wide += w;
+        if c == ' ' { space = Some((i + 1, wide)); }
+    }
+    out.push(&t[from..]);
+    out
+}
+
+/// How wide a sign of the log is.
+fn sign(ui: &Ui) -> f32 {
+    let (t, mut w, mut h) = ("0".repeat(100), 0.0, 0.0);
+    let o = ialos::raw::ial_text_opts { style: ialos::raw::IAL_TEXT_MONO as u8, ..Default::default() };
+    // SAFETY: the text and the two numbers live through the call
+    unsafe { ialos::raw::ial_text_measure(ui.raw(), t.as_ptr().cast(), t.len(), &o, -1.0, &mut w, &mut h) };
+    (w / 100.0).max(1.0)
+}
+/// The place of the time, and what is round it and the text.
+const TIME: f32 = 92.0;
+const ROUND: f32 = 13.0 + 10.0 + 10.0 + 16.0;
+
 /// How a line looks: a mark at its left and its place, by how serious it is.
 pub const SKINS: &str = "
 skin log         { layer { fill none; border 1 accent; border-width 0 0 0 3; radius 0; } }
@@ -122,29 +152,37 @@ impl App {
             if !l.stopped { l.take(); }
             let least = [Level::Info, Level::Warning, Level::Error][l.least];
             let want = l.search.to_lowercase();
-            let shown: Vec<&Line> = l.lines.iter().filter(|x| x.level >= least && (want.is_empty() || x.text.to_lowercase().contains(&want))).collect();
+            let shown: Vec<&Line> = l.lines.iter().filter(|x| x.level >= least && (want.is_empty() || x.text.to_lowercase().contains(&want) || x.time.contains(&want))).collect();
             let (mut clear, mut copy) = (false, false);
             let n = (shown.len(), l.lines.len());
             let end = ui.at_end("lines");
+            // a long line is on several rows, all as high as one
+            let width = match ui.area("lines").0 { w if w > 0.0 => w, _ => 860.0 };
+            let most = (((width - TIME - ROUND) / sign(ui)) as usize).max(10);
+            let rows: Vec<(u64, &Line, &str)> = shown.iter().flat_map(|x| parts(&x.text, most).into_iter().enumerate().map(|(i, t)| (i as u64, *x, t))).collect();
+            let mut last = false;
             let (error, warning) = (super::token(ui, "danger2"), super::token(ui, "warning"));
-            ui.boxed(Layout::column().fill(), |ui| { ui.list("lines", &shown).row_height(28.0).show(|x| x.number, |ui, x| {
+            ui.boxed(Layout::column().fill(), |ui| {
+                if rows.is_empty() { ui.caption(if l.lines.is_empty() { "Nothing yet" } else { "No line is like this" }); }
+                ui.list("lines", &rows).row_height(28.0).show(|r| r.1.number << 20 | r.0, |ui, (i, x, t)| {
                 let (skin, color) = match x.level { Level::Error => ("log.error", Some(error)), Level::Warning => ("log.warning", Some(warning)), Level::Info => ("log", None) };
                 ui.boxed(Layout::row().fill().gap(10.0).pads([0.0, 10.0, 0.0, 13.0]).skin(skin), |ui| {
-                    ui.caption(&x.time);
-                    ui.text(&x.text, ialos::TextOptions { style: ialos::TextStyle::Mono, max_lines: 1, color, ..Default::default() });
+                    ui.boxed(Layout::row().width(TIME), |ui| if *i == 0 { ui.caption(&x.time) });
+                    ui.text(t, ialos::TextOptions { style: ialos::TextStyle::Mono, max_lines: 1, color, ..Default::default() });
                 });
             }); });
-            // it stays at the end while the user is there
-            if (end || !l.asked) && !shown.is_empty() { ui.scroll_to("lines", (n.0 - 1) as f32 * 28.0, 28.0); l.asked = true; }
             ui.row(|ui| {
                 ui.segmented("least", &["All", "Warnings", "Errors"], &mut l.least);
                 let r = ui.input("search", &mut l.search).placeholder("Search").icon("search").show();
                 self.form.note(r.focused);
+                if !end && !rows.is_empty() { last = ui.icon_button("chevron-down", "To the end").clicked(); }
                 if ui.icon_button(if l.stopped { "play" } else { "pause" }, if l.stopped { "Go on" } else { "Stop here" }).clicked() { l.stopped = !l.stopped; }
                 copy = ui.icon_button("copy", "Copy").clicked();
                 clear = ui.icon_button("trash", "Clear").clicked();
                 ui.caption(format!("{} of {}", n.0, n.1));
             });
+            // it stays at the end while the user is there
+            if (end || last || !l.asked) && !rows.is_empty() { ui.scroll_to("lines", (rows.len() - 1) as f32 * 28.0, 28.0); l.asked = true; }
             if copy { let t: String = shown.iter().map(|x| format!("[{}] {}\n", x.time, x.text)).collect(); ui.copy(&t); }
             if clear { l.lines.clear(); }
         }));
@@ -154,7 +192,17 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, Level};
+    use super::{parse, parts, Level};
+    #[test]
+    fn long_lines() {
+        assert_eq!(parts("short", 10), ["short"]);
+        assert_eq!(parts("", 10), [""]);
+        assert_eq!(parts("one two three four", 10), ["one two ", "three four"]);
+        assert_eq!(parts("0123456789abcdefghijXY", 10), ["0123456789", "abcdefghij", "XY"], "with no space");
+        assert_eq!(parts("\u{3b1}\u{3b2}\u{3b3}", 2), ["\u{3b1}\u{3b2}", "\u{3b3}"]);
+        let t = "ERROR of a \u{1f600} longer kind, /with/a/path/that/has/no/space/in/it and more";
+        for n in 2..80 { let p = parts(t, n); assert!(p.concat() == t && p.iter().all(|p| p.chars().count() <= n), "{n}: {p:?}"); }
+    }
     #[test]
     fn lines() {
         assert_eq!(parse("[03:58:10.797] Starting"), (Some("03:58:10.797"), Some(Level::Info), "Starting"));

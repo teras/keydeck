@@ -82,6 +82,8 @@ struct Question { title: String, text: String, yes: String, then: Box<dyn FnOnce
 pub struct App {
     /// What the server says of the values on the buttons; `None`: it does not run.
     pub server: Option<Arc<Values>>,
+    /// Its process, once it was asked for.
+    pub process: Option<u32>,
     pub conf: KeyDeckConf,
     /// The configuration as the file has it, to know whether the draft is another one.
     saved: String,
@@ -96,6 +98,10 @@ pub struct App {
     pub walk: bool,
     alt: bool,
     panel: f32,
+    /// The panel at the right is put away.
+    pub hidden: bool,
+    /// When it was last applied, since the window opened.
+    pub applied: Option<String>,
     naming: Option<Naming>,
     menu: Option<String>,
     menu_at: Option<String>,
@@ -132,8 +138,8 @@ impl App {
         };
         let (seen, kept) = ((saved.clone(), std::time::Instant::now()), saved.clone());
         let mut a = App {
-            server: None, conf, saved, devices: vec![], device: None, looking: false, stopping: false, tab: Some(Tab::Pages), place: Place::Page(String::new()), editing: Editing::Place, walk: false, alt: false,
-            panel: 340.0, naming: None, menu: None, menu_at: None, question: None, seen, kept, error, told: vec![], close: false, pics: Default::default(),
+            server: None, process: None, conf, saved, devices: vec![], device: None, looking: false, stopping: false, tab: Some(Tab::Pages), place: Place::Page(String::new()), editing: Editing::Place, walk: false, alt: false,
+            panel: 340.0, hidden: false, applied: None, naming: None, menu: None, menu_at: None, question: None, seen, kept, error, told: vec![], close: false, pics: Default::default(),
             form: Default::default(), icons: Default::default(), logs: None, global: Default::default(), look_as: settings::Look::read(), looks: None,
         };
         a.home();
@@ -154,8 +160,8 @@ impl App {
         let first = self.group().and_then(|g| g.main_page.clone().filter(|m| g.pages.contains_key(m)).or_else(|| g.pages.keys().next().cloned()));
         self.go(Place::Page(first.unwrap_or_default()));
     }
-    pub fn go(&mut self, p: Place) { self.place = p; self.editing = Editing::Place; self.form.reset(); }
-    pub fn edit(&mut self, e: Editing) { if self.editing != e { self.editing = e; self.form.reset(); } }
+    pub fn go(&mut self, p: Place) { if matches!(p, Place::Definition(_)) { self.hidden = false; } self.place = p; self.editing = Editing::Place; self.form.reset(); }
+    pub fn edit(&mut self, e: Editing) { if e != Editing::Place { self.hidden = false; } if self.editing != e { self.editing = e; self.form.reset(); } }
     /// What is shown may be gone, after a file was read or something was deleted.
     fn settle(&mut self) {
         let here = match &self.place {
@@ -179,6 +185,13 @@ impl App {
 
     // ---- with the file and the server
 
+    /// What the server says now; its process is asked for once each time that it starts, on a thread.
+    fn heard(&mut self, s: Option<Arc<Values>>) {
+        if s.is_none() { self.process = None; }
+        else if self.server.is_none() { std::thread::spawn(|| { let p = lock::running_pid(); post(move |a| a.process = p); }); }
+        self.server = s;
+    }
+
     /// Saves the draft and tells the server. False when it cannot be run or written; then nothing has changed.
     pub fn apply(&mut self) -> bool {
         match store::save(&self.conf) {
@@ -187,6 +200,7 @@ impl App {
                 self.tell_server();
                 self.saved = store::text(&self.conf).unwrap_or_default();
                 self.error = None;
+                self.applied = Some(chrono::Local::now().format("%H:%M:%S").to_string());
                 store::keep_draft(None);
                 true
             }
@@ -285,6 +299,7 @@ impl App {
                 ui.boxed(Layout::column().fill().gap(0.0).clip(), |ui| { self.grid(ui); self.foot(ui); });
                 // what is left beside the grid, when the window is narrow
                 let most = (if room > 0.0 { room - if small { 56.0 } else { 132.0 } - if self.tab.is_some() { 276.0 } else { 0.0 } - NARROW as f32 } else { 620.0 }).clamp(260.0, 620.0);
+                if self.hidden { return; }
                 let mut w = self.panel.min(most);
                 let was = w;
                 ui.splitter("bar", &mut w, 260.0..=most, true);
@@ -317,6 +332,7 @@ impl App {
             if ui.tip("Look for decks, and go back to the configuration that is applied").button("Reload").icon("refresh-cw").ghost().clicked() { self.reload(); }
             let changed = self.changed();
             if ui.tip("Save the configuration and use it on the decks (Ctrl+S)").button("Apply").primary().enabled(changed).clicked() { self.apply(); }
+            if let Some(t) = &self.applied { ui.caption(format!("Applied {t}")); }
         });
     }
     /// One menu is open at a time, by its name.
@@ -338,12 +354,15 @@ impl App {
     /// Under the grid: home, whether it edits or walks, the server.
     fn foot(&mut self, ui: &mut Ui) {
         ui.separator();
-        ui.boxed(Layout::row().pad(10.0).gap(10.0), |ui| {
-            if ui.tip("To the main page").button("Home").icon("house").clicked() { self.home(); }
+        // the words of the others need the room of this one's
+        let small = (1.0..430.0).contains(&ui.area("foot").0);
+        ui.boxed(Layout::row().key("foot").pad(if small { 6.0 } else { 10.0 }).gap(if small { 6.0 } else { 10.0 }), |ui| {
+            if if small { ui.icon_button("house", "Home").clicked() } else { ui.tip("To the main page").button("Home").icon("house").clicked() } { self.home(); }
             let mut w = self.walk as usize;
             if ui.tip("Alt switches while it is held").segmented("mode", &["Edit", "Navigate"], &mut w) { self.walk = w == 1; if self.walk { self.editing = Editing::Place; } }
             ui.spacer();
             self.service(ui);
+            if ui.icon_button(if self.hidden { "chevrons-left" } else { "chevrons-right" }, if self.hidden { "Show the properties" } else { "Hide the properties" }).clicked() { self.hidden = !self.hidden; }
         });
     }
     /// The server: whether it runs, and what may be done with it. The window goes on whatever becomes of it.
@@ -351,6 +370,7 @@ impl App {
         let on = self.server.is_some();
         ui.boxed(Layout::row().width(8.0).height(8.0).skin(if on { "lamp.on" } else { "lamp" }), |_| {});
         let mut open = self.menu.as_deref() == Some("service");
+        if let Some(p) = self.process.filter(|_| on) { ui.tip(&format!("Process {p}")); }
         ui.menu(if self.stopping { "Stopping..." } else if on { "Running" } else { "Stopped" }, &mut open, |ui| {
             if self.stopping {}
             else if on { if ui.item("Stop").icon(self::icon("square")).clicked() {
@@ -415,7 +435,7 @@ pub fn run() -> Result<(), String> {
     app.between(&w); // before the first frame: it would be seen in the other colours
     // whether there is still a window to tell
     let there = || WINDOW.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-    server::follow(move |s| { post(move |a| a.server = s); there() });
+    server::follow(move |s| { post(move |a| a.heard(s)); there() });
     std::thread::spawn(move || while there() { std::thread::sleep(std::time::Duration::from_millis(1000 - chrono::Local::now().timestamp_subsec_millis().min(999) as u64)); tick(); });
     settings::first_starts();
     app.look();
