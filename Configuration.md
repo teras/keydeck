@@ -1,6 +1,8 @@
 # KeyDeck YAML Configuration Guide
 
-This document provides a comprehensive guide to the YAML configuration format used by the `keydeck` application. The configuration file, located at `~/.config/keydeck/keydeck.yaml`, allows you to customize the setup for StreamDeck devices and similar hardware.
+This document provides a comprehensive guide to the YAML configuration format used by the `keydeck` application. The configuration file, located at `~/.config/keydeck/config.yaml`, allows you to customize the setup for StreamDeck devices and similar hardware. On macOS and Windows it is in the `keydeck` folder of the system's own place for settings.
+
+The window, `keydeck-config`, writes this same file. It keeps the ten earlier ones beside it (`config.<date>_<time>.yaml`), and refuses to save one that KeyDeck cannot run.
 
 Each device is identified by its serial number or can use a generic `default` configuration.
 
@@ -15,12 +17,17 @@ Each device is identified by its serial number or can use a generic `default` co
   - [Icon Management](#icon-management)
   - [Device-Specific Configuration](#device-specific-configuration)
   - [Page Configuration](#page-configuration)
+  - [Automatic Page Switching](#automatic-page-switching)
+  - [Encoders](#encoders)
   - [Button Structure](#button-structure)
   - [Templates](#templates)
   - [Template Inheritance](#template-inheritance)
   - [Buttons](#buttons)
   - [Macros](#macros)
   - [Logical Operators](#logical-operators)
+  - [Event System](#event-system)
+- [Dynamic Parameters](#dynamic-parameters)
+- [Graphics Rendering](#graphics-rendering)
 
 ## Overview
 
@@ -34,136 +41,100 @@ The KeyDeck configuration file defines:
 
 The file has five main sections:
 
-1. **Global Fields**: Define general settings, like image paths and colors.
-2. **Device Configuration**: Define settings for each device using the device serial number.
+1. **Global Fields**: Define general settings, like brightness and colors.
+2. **Device Configuration**: Define settings and pages for each device, under the device's serial number, or under `default` for any other device.
 3. **Page Templates**: Define reusable button layouts or actions.
 4. **Buttons**: Specify reusable buttons with actions.
 5. **Macros**: Define reusable action sequences with parameters.
 
 ## Runtime Operations
 
-### Configuration Reload (SIGHUP)
+### Configuration Reload
 
-KeyDeck supports live configuration reloading without restarting the server. This is useful for testing configuration changes or updating button layouts on the fly.
-
-**To reload the configuration:**
+KeyDeck reloads its configuration without restarting:
 
 ```bash
-# Find the keydeck process ID
-pgrep keydeck
-
-# Send SIGHUP signal to reload configuration
-kill -HUP <pid>
-
-# Or in one command:
-pkill -HUP keydeck
+keydeck --daemon reload
 ```
 
-**Behavior:**
-- The configuration file (`~/.config/keydeck/keydeck.yaml`) is re-read from disk
-- All devices are reinitialized with the new configuration
-- Current page states are reset to the main page (or first page if no main_page is defined)
-- Background services are restarted with new settings
-- No device reconnection is required
+On Linux this sends SIGHUP to the running server. On macOS and Windows the command is not needed: the server watches the file, and reads it again whenever it changes. Apply in the window reloads the server too.
 
-**Use cases:**
-- Rapid iteration during configuration development
-- Updating button icons or text without downtime
-- Modifying macros or templates
-- Changing service commands or intervals
+**Behavior:**
+- `~/.config/keydeck/config.yaml` is read again. If it has an error, the running configuration stays and the error goes to the log.
+- Each device stays on its current page. If that page is no longer there, it goes to the main page (or the first one).
+- Services start again with their new settings.
+- Context variables keep their values.
+- The devices are not reconnected.
 
 **Example workflow:**
 ```bash
 # Edit your configuration
-vim ~/.config/keydeck/keydeck.yaml
+vim ~/.config/keydeck/config.yaml
 
-# Reload without restarting
-pkill -HUP keydeck
+# Check it, then reload
+keydeck --validate ~/.config/keydeck/config.yaml && keydeck --daemon reload
 
-# Check logs for any configuration errors
-journalctl -u keydeck -f
+# Follow the log (on macOS and Windows it is keydeck.log, beside config.yaml)
+journalctl --user -u keydeck -f
 ```
+
+### Validation
+
+```bash
+keydeck --validate ~/.config/keydeck/config.yaml          # for people
+keydeck --validate ~/.config/keydeck/config.yaml --json   # for programs
+```
+
+It parses the file, resolves the templates, checks the names of pages, buttons, icons, keys, events and macros, and **runs each service's command once**, for as long as its timeout, or 30 seconds. It exits with 1 when there is an error, a failed service too. With `--json` the errors are in the JSON as well, also when the file cannot be read.
+
+A name that is not known at the top of the file is taken as a device's serial number, and in a page as a button. So a misspelled one may give no error.
+
+### The Service
+
+`keydeck --daemon <ACTION>` manages the server: `install` (start at login), `uninstall`, `start`, `stop`, `restart`, `status` (as JSON) and `reload`.
+
+### Context Variables
+
+A program can give KeyDeck a value, for pages to [switch by](#automatic-page-switching) and buttons to show with `${var:name}`:
+
+```bash
+keydeck --set mode=meeting   # an empty value (mode=) clears it
+```
+
+It does nothing when no server is running, and it is not available on Windows; the `set` action is available everywhere. The values are lost when the server stops.
 
 ### Device Information Query
 
-KeyDeck provides a command-line tool to query detailed information about connected StreamDeck devices. This is useful for writing configurations, debugging hardware issues, or verifying device capabilities.
-
-**Command:**
+`--list` shows the connected devices, each with its id, serial number and model. `--info` shows the details of one, by its id or its serial number:
 
 ```bash
-keydeck --info
+keydeck --list
+keydeck --info CL12345678
 ```
-
-**Output:**
-
-Returns YAML-formatted device information for all connected devices:
 
 ```yaml
-devices:
-  - serial: "CL12345678"
-    kind: "Stream Deck +"
-    buttons:
-      count: 8
-      layout:
-        columns: 4
-        rows: 2
-        column_major: true  # Button indices increment down columns first
-    encoders:
-      count: 4
-      positions: [0, 1, 2, 3]  # Physical positions
-    touchstrip:
-      present: true
-      length: 400  # Width in pixels
-    lcd:
-      present: false
-
-  - serial: "AL87654321"
-    kind: "Stream Deck XL"
-    buttons:
-      count: 32
-      layout:
-        columns: 8
-        rows: 4
-        column_major: true
-    encoders:
-      count: 0
-    touchstrip:
-      present: false
-    lcd:
-      present: false
+device_id: 5548:1020
+serial: CL12345678
+manufacturer: VSDinside
+model: MagTran M3
+firmware_version: V4.VSDM3.02.005
+button_layout:
+  rows: 3
+  columns: 5
+  total: 15
+button_image:
+  width: 96
+  height: 96
+  format: JPEG
+encoders: 3
+is_visual: true
 ```
 
-**Device Information Fields:**
-
-- **serial**: Unique device serial number (used as key in configuration)
-- **kind**: Human-readable device model name
-- **buttons.count**: Total number of physical buttons
-- **buttons.layout**: Grid layout for button arrangement
-  - `columns`: Number of button columns
-  - `rows`: Number of button rows
-  - `column_major`: If true, button indices increment down columns; if false, across rows
-- **encoders.count**: Number of rotary encoders (knobs)
-- **encoders.positions**: Physical positions of encoders on the device
-- **touchstrip.present**: Whether device has an LCD touchstrip
-- **touchstrip.length**: Touchstrip width in pixels (if present)
-- **lcd.present**: Whether device has additional LCD displays
-
-**Use cases:**
-- **Configuration planning**: Determine available buttons before writing configs
-- **Button mapping**: Understand button index layout (column-major vs row-major)
-- **Hardware verification**: Check if device is detected correctly
-- **Multi-device setups**: Get serial numbers for device-specific configurations
-- **Feature detection**: Check for encoders, touchstrips, or LCD capabilities
-
-**Example usage:**
-
-```bash
-# Get device info and save to file for reference
-keydeck --info > my_devices.yaml
-
-# Quick check of connected devices
-keydeck --info | grep -E 'serial|kind|count'
-```
+- **serial**: the key for this device in the configuration
+- **button_layout**: the grid of the buttons, and how many they are
+- **button_image**: the size of a button's picture in pixels
+- **encoders**: number of rotary encoders (knobs); missing when there are none
+- **is_visual**: whether the device has a screen
 
 ## Detailed Configuration
 
@@ -171,9 +142,12 @@ keydeck --info | grep -E 'serial|kind|count'
 
 Global fields are configurations that apply universally across devices. Available options include:
 
-- `colors`: A dictionary of named colors, specified in hexadecimal format (`0xRRGGBB` or `0xAARRGGBB`).
+- `colors`: A dictionary of named colors: `0xRRGGBB`, `0xAARRGGBB` (blended over black), `#RRGGBB`, or the name of another color. A value that begins with `#` needs quotes. The names can be used wherever a color is asked for. In a button `0x...` needs quotes too: `background: "0x102030"`. A color that is not known is no error: the background becomes black, the text and the graphics white. Do not name a color with six characters that are all 0-9 and a-f, such as `facade`.
 - `tick_time`: *(optional)* Global tick interval in seconds. Controls how often the tick event fires for all devices. Must be between 1 and 60 seconds. Default: 2 seconds.
 - `brightness`: *(optional)* Global device brightness level (0-100). Default: 80.
+- `background_image`: *(optional)* Full path of a picture (PNG or JPEG) that is shown behind the buttons, on the devices that support it: MagTran M3, and StreamDock M18, N1, N4, N4 Pro and XL. `~` is not understood.
+- `konsole_context`: *(optional)* `true` to know which program runs in the focused Konsole window (Linux). See [Programs in a Terminal](#programs-in-a-terminal). Default: `false`.
+- `konsole_apps`: *(optional)* The programs that are reported for Konsole. Default: `claude`, `codex`, `opencode`, `mc`. It does not concern kitty.
 - `protected_icons`: *(optional)* List of glob patterns for icons that should be protected from cleanup. Icons matching these patterns won't be deleted even if unused. See [Icon Management](#icon-management) for details.
 - `services`: *(optional)* A dictionary of background services that execute commands periodically and cache their results. Services provide data that can be referenced in button text via `${service:name}` syntax. See [Services](#services) for details.
 
@@ -194,7 +168,7 @@ protected_icons:
 
 services:
   cpu:
-    exec: "top -bn1 | grep 'Cpu' | awk '{print $2}'"
+    exec: "LC_ALL=C top -bn1 | grep 'Cpu' | awk '{print $2}'"
   weather:
     exec: "curl -s wttr.in/?format=%t"
     interval: 600
@@ -212,7 +186,7 @@ Services are defined with the following structure:
 ```yaml
 services:
   cpu:
-    exec: "top -bn1 | grep 'Cpu' | awk '{print $2}'"
+    exec: "LC_ALL=C top -bn1 | grep 'Cpu' | awk '{print $2}'"
     # interval defaults to 1.0 second
   weather:
     exec: "curl -s wttr.in/?format=%t"
@@ -222,15 +196,15 @@ services:
 
 #### Service Fields
 
-- `exec`: *(required)* Shell command to execute via bash
-- `interval`: *(optional)* Seconds between command executions (default: 1.0)
+- `exec`: *(required)* Shell command to execute via bash (`cmd` on Windows)
+- `interval`: *(optional)* Seconds between command executions (default: 1.0, at least 0.1)
 - `timeout`: *(optional)* Maximum seconds to wait for command completion. If not specified, commands run without timeout
 
 #### Service Behavior
 
 - **Lazy startup**: Services start only when first referenced by a button
 - **Background execution**: Each service runs in its own thread, never blocking the UI
-- **Automatic retry**: If a command fails or times out, service shows "⚠" and retries on next interval
+- **Automatic retry**: If a command exits with an error or times out, the service shows "⚠" and retries on next interval
 - **Cached results**: Results are cached and instantly available to all buttons
 
 #### Referencing Services
@@ -240,13 +214,13 @@ Services are referenced in button text using `${service:name}` syntax:
 ```yaml
 services:
   cpu:
-    exec: "top -bn1 | grep 'Cpu' | awk '{print $2}'"
+    exec: "LC_ALL=C top -bn1 | grep 'Cpu' | awk '{print $2}'"
     # interval: 1.0 (default)
 
-pages:
+default:
   Main:
     on_tick:
-      - refresh:  # Update all dynamic buttons every second
+      - refresh: dynamic  # Update all dynamic buttons at every tick
 
     button1:
       dynamic: true
@@ -259,14 +233,13 @@ KeyDeck provides icon management features to help keep your icon directory organ
 
 #### Icon Directory
 
-By default, button icons are stored in `~/.config/keydeck/icons`. The configuration UI can help you manage these icons and clean up unused ones.
+Button icons are stored in `~/.config/keydeck/icons`. The configuration UI can help you manage these icons and clean up unused ones.
 
 #### Protected Icons
 
 The `protected_icons` field in the global configuration allows you to protect specific icons from being deleted during cleanup operations. This is useful for:
 
-- **Dynamic content icons**: Icons used by services or state-based displays (e.g., CPU level icons 0-100%)
-- **State-based button icons**: Icons that change based on button state (e.g., on/off states)
+- **The picture of `background_image`**, when it is kept in the icons folder: only the icons of buttons count as in use
 - **Shared icons**: Icons used across multiple configurations or templates
 - **Temporary uploads**: Icons that may not be referenced yet but should be kept
 
@@ -274,10 +247,12 @@ The `protected_icons` field in the global configuration allows you to protect sp
 
 Protected icons are specified using glob patterns, which support:
 
-- `*` - Matches any sequence of characters (except `/`)
+- `*` - Matches any sequence of characters
 - `?` - Matches any single character
 - `[abc]` - Matches any character in the brackets
-- `{a,b}` - Matches either pattern a or pattern b
+- `[!abc]` - Matches any character not in the brackets
+
+Alternatives in braces (`{png,jpg}`) are not supported: write one pattern for each.
 
 #### Examples
 
@@ -300,8 +275,9 @@ protected_icons:
 **Protect specific extensions**:
 ```yaml
 protected_icons:
-  - "logo*.{png,jpg}"    # Logo files in PNG or JPG format
-  - "temp_*.svg"         # Temporary SVG files
+  - "logo*.png"          # Logo files in PNG format
+  - "logo*.jpg"          # and in JPG format
+  - "temp_*.png"         # Temporary files
 ```
 
 **Protect by use case**:
@@ -315,50 +291,32 @@ protected_icons:
 
 #### Icon Cleanup Process
 
-The configuration UI provides an "Icon Cleanup" feature that:
+The window cleans up the icons from **Global**, with **Clean up...**. It shows the icons in three groups:
 
-1. **Analyzes** all icons in the icon directory
-2. **Categorizes** them into three groups:
-   - **In Use**: Icons currently referenced in your configuration
-   - **Protected**: Icons matching patterns in `protected_icons`
-   - **Unused**: Icons that will be deleted (neither in use nor protected)
-3. **Shows a preview** of which icons will be deleted before you confirm
-4. **Permanently deletes** unused icons when confirmed
+- **Unused**: the ones that will be deleted
+- **In use**: named in a page, a template or a button definition
+- **Never cleaned up**: matching a pattern in `protected_icons`
 
-**Important**: Deleted icons cannot be recovered. Always review the preview before confirming cleanup.
+Nothing is deleted before you confirm, and deleted icons cannot be recovered.
 
-#### Configuration Workflow
-
-When using dynamic icons or state-based buttons, add protection patterns before creating the buttons:
+An icon's name may have dynamic parameters in it. All the icons that such a name can match count as in use, so they need no pattern. If the whole name is a parameter (`icon: "${service:name}"`), every icon counts as in use and nothing is cleaned up.
 
 ```yaml
-# Step 1: Add protection patterns
-protected_icons:
-  - "cpu_*.png"       # Protect all CPU state icons
-
-# Step 2: Create buttons that use those icons
 services:
   cpu_level:
     exec: "get-cpu-level.sh"
 
-pages:
+default:
   Main:
     button1:
-      # This button uses cpu_0.png through cpu_100.png based on service value
-      icon: "cpu_${service:cpu_level}.png"
+      icon: "cpu_${service:cpu_level}.png"   # every cpu_*.png is in use
       actions:
         - exec: "open-task-manager"
 ```
 
-Even though only one CPU icon may be "in use" at any given time, the `cpu_*.png` pattern ensures all CPU state icons are protected from cleanup.
+#### Icon Formats
 
-#### Best Practices
-
-1. **Add protection patterns early**: Define `protected_icons` before creating dynamic content
-2. **Use broad patterns**: Prefer `icon_*` over listing individual files
-3. **Review before cleanup**: Always preview the unused icons list before confirming deletion
-4. **Keep backups**: Consider backing up your icon directory before major cleanups
-5. **Document patterns**: Add comments explaining why icons are protected
+The server draws PNG and JPEG files. The window also accepts SVG, GIF, BMP and WebP, and turns them into PNG when it adds them.
 
 ### Device-Specific Configuration
 
@@ -367,30 +325,48 @@ Each device is defined by its serial number. If a serial number is not found, th
 #### Structure
 
 - Each device has special device field parameters.
-- Pages can be defined within the device section.
+- The pages are written directly under the device, each under its name.
 - Each page can include button configurations.
-- Application-specific pages can be activated based on window focus.
+- Pages can be activated by the focused window or by context variables.
 
 #### Device Fields
 - **main_page**: *(optional)* Specifies the initial page to load for the device. If not defined, the first page listed will be used.
-- **restore_mode**: *(optional)* Defines behavior for page changes on focus:
-  - `keep`: Retains the current page on focus change.
-  - `last`: Returns to the last viewed page.
-  - `main`: Defaults to the main page.
+- **restore_mode**: *(optional)* What happens when no page matches the focused window any more:
+  - `main`: Goes to the main page. This is the default.
+  - `last`: Returns to the page from before the automatic switch.
+  - `keep`: Stays on the current page.
+- **press_effect**: *(optional)* How a button looks while it is pressed, on devices that report when a button goes down, for the buttons that have actions. Without it: `shrink`.
+  - `type`: `shrink`, `shift` or `emboss`. Required. The last two make room for their edge while the button is not pressed too.
+  - `pixels`: *(optional)* The size of the effect, at most a quarter of the button. Default: 4, or 2 for `emboss`.
+  - `border_color`: *(optional)* The color of the edge.
+
+```yaml
+default:
+  main_page: Main
+  restore_mode: last
+  press_effect:
+    type: shift
+    pixels: 3
+  Main:
+    button1:
+      text: "Hello"
+```
 
 #### Page Configuration
 
-Pages are sections within each device configuration that define sets of buttons and their behavior for different contexts, applications, or layouts. Each page represents a layout displayed on the StreamDeck and can be customized with button mappings, background colors, templates, and associated window classes.
+Pages are sections within each device configuration that define sets of buttons and their behavior for different contexts, applications, or layouts. Each page represents a layout displayed on the StreamDeck and can be customized with buttons, encoders, templates, and conditions for automatic switching.
 
 A device can have multiple pages, allowing dynamic switching based on application focus or specific user-defined actions. Each one has the following fields:
 
-- **buttons**: A map of button configurations specific to the page.
+- **button1**, **button2**, ...: The buttons of the page, by their number. See [Button Structure](#button-structure).
+
+- **encoders**: *(optional)* What the knobs of the device do. See [Encoders](#encoders).
 
 - **inherits**: *(optional)* A list of templates this page inherits from. Templates can also inherit from other templates, enabling multi-level inheritance (e.g., page → layout → common_buttons). Buttons are merged in parent-first order, with child buttons overriding parent buttons. See [Template Inheritance](#template-inheritance) for details.
 
 - **on_tick**: *(optional)* A list of actions to execute on each tick event (fires at the interval specified by the global `tick_time` setting, default 2 seconds). Useful for periodic updates, status checks, or time-based automations. Inherited from templates if not defined in the page. **Note:** If the page defines its own `on_tick`, it completely overrides (replaces) the inherited `on_tick` - actions are not merged. See [Available Actions for Buttons](#available-actions-for-buttons) for supported action types.
 
-- **window_name**: *(optional)* Specifies a window name pattern that, when matched, automatically activates the page. Matches against both window class AND window title using case-insensitive substring matching with OR logic. This is useful for associating a page layout with a particular application.
+- **when**: *(optional)* Activates the page automatically. See [Automatic Page Switching](#automatic-page-switching).
 
 - **lock**: *(optional)* A boolean value that, if `true`, prevents the page from automatically switching when focus changes. This is useful for pages that you want to remain active regardless of window focus changes (e.g., a numpad page). Note: locked pages can still be exited via manual actions like `jump` or `auto_jump`.
 
@@ -398,34 +374,86 @@ A device can have multiple pages, allowing dynamic switching based on applicatio
 
 ```yaml
 default:
-  pages:
-    Main:
-      on_tick:
-        - exec: "notify-send 'Tick' 'One second passed'"
-      button1:
-        text: "Hello"
-        actions:
-          - exec: "echo 'Button pressed'"
+  Main:
+    on_tick:
+      - refresh: dynamic
+      - exec: "check-status.sh"
+    button1:
+      text: "${time:%H:%M}"
 ```
 
-In this example, the `on_tick` handler executes at the configured tick interval (default 2 seconds) while the page is active, showing a notification. This is useful for:
-- Updating time-sensitive button displays
-- Polling system status
-- Periodic health checks
-- Automated tasks that run on a schedule
+While the page is active, its `on_tick` actions run at every tick (every `tick_time` seconds). If the actions of the last tick are still waiting (`wait`, `wait_for`), the new tick does not start them again.
+
+#### Automatic Page Switching
+
+With `when`, a page is shown by itself. All the keys of a group must match; a list of values means any of them:
+
+```yaml
+when:
+  window: [firefox, chromium]
+```
+
+| Key | Matches |
+| --- | --- |
+| `window` | Part of the focused window's class or title |
+| `class` | Part of its class |
+| `title` | Part of its title |
+| any other | The whole value of the [context variable](#context-variables) with that name |
+
+The class is the window's class on Linux, the program's name without `.exe` on Windows, and the application's name on macOS. On macOS the title is not known, so `title` never matches. On Wayland this works on KDE Plasma only. As long as no focused window is known, no page is shown by itself, by a context variable either.
+
+Uppercase and lowercase letters are the same. Several groups are written as a list, and any one of them is enough:
+
+```yaml
+when:
+  - window: kitty
+    terminal_app: claude
+  - class: konsole
+    title: ssh
+```
+
+The first page that matches is shown. If none does, `restore_mode` decides. A page that was chosen by hand stays until another page becomes the one that matches. A page with `lock: true` is not left automatically. Values are strings, so numbers need quotes. `when` is for pages only: a template that has it is an error.
+
+The earlier `window_name: firefox` is still read, as `when: {window: firefox}`, and the window writes it that way at the next save.
+
+##### Programs in a Terminal
+
+KeyDeck can know which program runs in the focused terminal. It is the context variable `terminal_app`: one of the known programs (the innermost, when one runs inside another); or `git`, when none of them runs and the folder is inside a git repository; or nothing. It keeps its value when another window gets the focus, so use it together with `window`, as above.
+
+- **kitty** (Linux): `keydeck --integration kitty install` (also `uninstall` and `status`). It applies to the kitty windows opened from then on.
+- **Konsole** (Linux): `konsole_context: true`, and `konsole_apps` for the programs to report.
+
+#### Encoders
+
+The knobs are under `encoders`, by their number. Each may have actions for `twist_left`, `twist_right` and `press`:
+
+The volume keys of this example are not available on macOS.
+
+```yaml
+encoders:
+  encoder1:
+    twist_left:
+      - key: VolumeDown
+    twist_right:
+      - key: VolumeUp
+    press:
+      - key: VolumeMute
+```
 
 #### Button Structure
 
-Each button is defined as "button#", where `#` is the button index inside the page. The button can either be based on a template or have its own configuration.
+Each button is defined as "button#", where `#` is the number of the button on the device, from 1. The button can either use a definition from [`buttons`](#buttons) or have its own configuration.
 
-When it is based on a template, the name of the button template is used as a parameter. Otherwise, the button configuration is defined directly with the following fields:
+To use a definition, write its name as the value (`button3: num0`). Otherwise, the button configuration is defined directly with the following fields:
 
-- **icon**: *(optional)* Specifies the path to an image file for the button. This icon will be displayed on the button. If `image_dir` is specified in the global configuration, icons are looked up relative to this directory.
+- **icon**: *(optional)* Specifies the path to an image file for the button. This icon will be displayed on the button. If there is no such file, it is looked up in `~/.config/keydeck/icons`. `~` is not understood. An icon that is not found is left out, and the rest of the button is drawn. Supports dynamic parameters.
 - **background**: *(optional)* Background color for the button, in hexadecimal format or referencing a named color.
 - **draw**: *(optional)* Array of graphics configurations for rendering dynamic visualizations (bars, gauges, multiple bars). Graphics are drawn in array order (first item first, last on top) after icon/background, before text. See [Graphics Rendering](#graphics-rendering).
-- **text**: *(optional)* Text to display on the button. Supports dynamic parameters (see [Dynamic Parameters](#dynamic-parameters)).
-- **dynamic**: *(optional)* Boolean flag to override automatic dynamic detection. When `true`, the button is always included in `refresh:` actions. When `false`, the button is excluded even if it contains dynamic parameters. When omitted (recommended), automatic detection is used based on the presence of `${provider:arg}` patterns in the button's properties. See [Automatic Dynamic Detection](#automatic-dynamic-detection) for details.
-- **actions**: *(optional)* List of actions to execute when the button is pressed. Actions execute in sequence.
+- **text**: *(optional)* Text to display on the button. Supports dynamic parameters (see [Dynamic Parameters](#dynamic-parameters)), and `\n` for a new line. It is as large as fits, up to size 28. Another maximum is given with `text: {value: "Hello", font_size: 40}`. A text that does not fit is made smaller in any case, down to size 6. A text that is a number needs quotes.
+- **text_color**: *(optional)* Color of the text. Default: white.
+- **outline**: *(optional)* Color of a line around the letters.
+- **dynamic**: *(optional)* Boolean flag to override automatic dynamic detection. When `true`, the button is always included in `refresh: dynamic`. When `false`, it is left out of it even if it contains dynamic parameters; `refresh` with its number still draws it. When omitted (recommended), automatic detection is used based on the presence of `${provider:arg}` patterns in the button's properties. See [Automatic Dynamic Detection](#automatic-dynamic-detection) for details.
+- **actions**: *(optional)* List of actions to execute when the button is pressed and let go. Actions execute in sequence.
 
 **Rendering Order**: When multiple visual elements are specified, they are layered in this order:
 1. Background color (if specified)
@@ -435,9 +463,10 @@ When it is based on a template, the name of the button template is used as a par
 
 ##### Available Actions for Buttons
 
-Buttons support multiple actions, executed in sequence:
-- **Exec**: Executes an external command. Useful for launching applications or running scripts.
-  - By default, commands run asynchronously (fire-and-forget) and only fail if the command cannot be started.
+Buttons support multiple actions, executed in sequence. An action that fails outside a `try` ends the list, and the error goes to the log.
+
+- **Exec**: Executes a command of the shell (bash on Linux, `sh` on macOS, `cmd` on Windows). Useful for launching applications or running scripts.
+  - By default the command is only started, and the next action follows at once. The action succeeds even if the program does not exist or fails, as it is the shell that was started.
   - Set `wait: true` to wait for the command to complete and check its exit status. When `wait: true`, the action fails if the command exits with non-zero status, making it compatible with `try`/`else` error handling.
   - **Example (async)**: `- exec: "firefox"`
   - **Example (sync with wait)**:
@@ -445,15 +474,24 @@ Buttons support multiple actions, executed in sequence:
     - exec: "test -f /tmp/myfile"
       wait: true
     ```
-- **Jump**: Navigates to a specified page.
+  - Set `into: name` to keep the command's output in the context variable `name`. It waits for the command, as `wait: true` does. Empty output clears the variable.
+  - **Example (output)**:
+    ```yaml
+    - exec: "hostname"
+      into: host
+    ```
+  - KeyDeck stands still for all its devices while it waits for a command, so use `wait` and `into` for quick ones.
+- **Set**: Sets a [context variable](#context-variables). An empty value clears it. What follows in the same list has the new value at once, a `refresh` too. The pages with `when` conditions are evaluated again once the list ends or reaches a `wait`. The same holds for `into`.
+  - **Example**: `- set: mode=meeting`
+- **Jump**: Navigates to a specified page. Fails if there is no such page.
   - **Example**: `- jump: "Welcome"`
 - **AutoJump**: Re-evaluates the current window focus and switches to the appropriate page for that application. This action bypasses page locks, making it useful as an "escape" button from locked pages.
   - **Use case**: On a locked page (like a numpad), add an auto_jump button to return to the context-appropriate page based on the currently focused window.
-  - **Behavior**: Retrieves the current window class and title, then triggers the focus change logic with `force_change=true`, bypassing any lock on the current page.
+  - **Behavior**: Retrieves the current window class and title, then triggers the focus change logic with `force_change=true`, bypassing any lock on the current page. If no page matches, `restore_mode` decides; with `keep` the page stays.
   - **Example**: `- auto_jump:` (empty value)
   - **Example usage**:
     ```yaml
-    pages:
+    default:
       Numpad:
         lock: true  # Page won't auto-switch on focus changes
         button17:
@@ -468,30 +506,37 @@ Buttons support multiple actions, executed in sequence:
     - try:
         - focus: ferdium
       else:
+        - exec: "ferdium"
         - wait_for: focus
+          timeout: 5.0
         - focus: ferdium
     ```
 - **Key**: Sends a keyboard shortcut or keypress.
   - **Format**: `"Ctrl+Shift+T"` for combinations or `"F12"` for function keys.
   - **Example**: `- key: "LCtrl+LShift+z"`
-- **Text**: Types a string of text as individual keystrokes. Automatically handles Shift modifier for uppercase letters and special characters.
-  - **Supported characters**: a-z, A-Z, 0-9, space, and common symbols (!, @, #, $, %, ^, &, *, etc.)
-  - **Escape sequences**: `\n` (Enter), `\t` (Tab), `\r` (Enter), `\\` (backslash), `\e` (Escape)
-  - **Example**: `- text: "Hello World!"` (automatically presses Shift for uppercase H and W, and for !)
-  - **Example**: `- text: "user@example.com"` (automatically presses Shift for @)
+  - A single letter, digit or sign of a US keyboard is itself. Uppercase and lowercase are the same: a capital is `Shift+a`. The plus sign is `Shift+=`. A digit alone needs quotes: `key: "5"`.
+  - **Modifiers**: `Ctrl` (`LCtrl`, `Control`), `RCtrl`, `Alt` (`LAlt`), `RAlt`, `AltGr`, `Shift` (`LShift`), `RShift`, `Super` (`LSuper`), `RSuper`
+  - **Keys**: `F1` to `F12`, `Esc` (`Escape`), `Enter`, `Tab`, `Space`, `Backspace`, `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `CapsLock`
+  - **Not on macOS**: `VolumeUp`, `VolumeDown`, `VolumeMute`, `MediaPlayPause` (`PlayPause`), `MediaStop`, `MediaNext` (`NextTrack`), `MediaPrev` (`PrevTrack`), `BrowserBack`, `BrowserForward`, `BrowserRefresh`, `BrowserHome`, `BrowserSearch`, `BrowserFavorites`, `LaunchMail`, `LaunchCalculator`, `LaunchExplorer`, `Sleep` (`Standby`)
+  - **Linux only**: `NumLock`, `ScrollLock`, `PrintScreen`, `Pause`, `Menu`, `MicMute`, `BrightnessUp`, `BrightnessDown`, `Eject`
+  - **Windows and macOS only**: `Return`, `Up`, `Down`, `Left`, `Right`, `Win`, `Cmd`, `Meta`
+  - On Wayland the desktop asks for permission the first time that keys are sent. The actions go on after the answer.
+- **Text**: Types a text, whatever the keyboard's layout. Capitals, signs and letters of other languages are typed as they are.
+  - **Escape sequences**: `\n` (Enter), `\t` (Tab), `\r` (Enter), `\\` (backslash), `\e` (Escape). They are read after YAML's own, so in double quotes a backslash before n, t, r or e is written with four: `"C:\\\\new"`.
+  - **Example**: `- text: "Hello World!"`
   - **Example**: `- text: "Line 1\nLine 2"` (types two lines with Enter in between)
 - **WaitFor**: Waits for a specific event type to occur before continuing. If the event doesn't occur within the timeout, returns an error (can be caught with try/else).
 
   This action pauses execution until the specified event type occurs in the system. The action queue is suspended and resumed automatically when any event of that type arrives.
 
   **Syntax:**
-  - Simple form: `wait_for: focus` (waits for any focus event with default 1.0s timeout)
-  - With timeout: `wait_for: focus` with `timeout: 2.0` (compact syntax, like exec/macro)
+  - Simple form: `wait_for: focus` (waits at most 1 second)
+  - With `timeout: 2.0` beside it, it waits at most that long
 
   **Supported Event Types:**
   - **focus**: Waits for any window focus change
   - **tick**: Waits for timer tick (fires at the global `tick_time` interval, default 2 seconds)
-  - **sleep**: Waits for system sleep/wake event
+  - **sleep**: Waits for the system to go to sleep. What still waits then is lost
   - **newdevice**: Waits for a new device to connect
   - **removeddevice**: Waits for a device to disconnect
   - **page**: Waits for this device to show another page
@@ -515,7 +560,9 @@ Buttons support multiple actions, executed in sequence:
   - try:
       - focus: ferdium
     else:
+      - exec: "ferdium"
       - wait_for: focus
+        timeout: 5.0
       - focus: ferdium
   ```
 
@@ -532,6 +579,14 @@ Buttons support multiple actions, executed in sequence:
     - macro: focus_app
       app: firefox
       key: F5
+    ```
+- **Try**: Executes actions in sequence. If one fails, the rest of them are not executed and the ones of `else` are. Without `else` the failure is ignored. The list then goes on, unless an action of `else` fails too.
+  - **Example**:
+    ```yaml
+    - try:
+        - focus: firefox
+      else:
+        - exec: "firefox"
     ```
 - **Return**: Ends the macro it is in, or the button's whole list, successfully, from inside any `try`, `else`, `and`, `or` too. Remaining actions are not executed, but no error is raised.
   - **Example**: `- return:`
@@ -558,19 +613,19 @@ Buttons support multiple actions, executed in sequence:
     - not:
         focus: unwanted_app
     ```
-- **Refresh**: Updates button visual content by re-rendering buttons. Useful for dynamic buttons that display changing information (time, system stats, etc.).
-  - **No parameter**: Refreshes all buttons marked with `dynamic: true` on the current page
+- **Refresh**: Draws buttons again. Useful for buttons that display changing information (time, system stats, etc.).
+  - **Dynamic buttons**: `- refresh: dynamic` (all the [dynamic](#automatic-dynamic-detection) buttons of the current page)
   - **Single button**: `- refresh: 5` (refreshes button 5)
   - **Multiple buttons**: `- refresh: [1, 3, 7]` (refreshes buttons 1, 3, and 7)
-  - Returns error if button number is invalid or button doesn't exist in configuration
+  - A value is required: `- refresh:` alone is an error in the configuration
+  - Fails if the device has no button with that number
   - **Example (auto-update)**:
     ```yaml
-    pages:
+    default:
       Dashboard:
         on_tick:
-          - refresh:  # Auto-refresh all dynamic buttons every second
+          - refresh: dynamic  # At every tick
         button1:
-          dynamic: true
           text: "${time:%H:%M:%S}"
     ```
   - **Example (manual refresh)**:
@@ -654,6 +709,7 @@ buttons:
           - exec: "test -f /tmp/data.json"
             wait: true  # Wait for command to complete and check exit code
           - exec: "process-data.sh /tmp/data.json"
+            wait: true
           - text: "Data processed!"
         else:
           - text: "No data file found"
@@ -720,7 +776,12 @@ macros:
     actions:
       - or:
           - focus: firefox           # Try focusing existing
-          - exec: "firefox"          # Try launching
+          - and:                     # Try launching
+              - exec: "command -v firefox"  # Fails when it is not installed
+                wait: true
+              - exec: "firefox"
+              - wait_for: focus
+                timeout: 5.0
           - text: "Install Firefox"  # Give up, show message
 
 buttons:
@@ -747,7 +808,7 @@ The following events are dispatched by the system and can be waited for using `w
 |------------|----------------|-----------------|
 | `focus` | Window focus changes (class or title) | Central event loop (`src/server.rs`) |
 | `tick` | Timer fires (at global `tick_time` interval, default 2s) | Central event loop (`src/server.rs`) |
-| `sleep` | System enters/exits sleep mode | Central event loop (`src/server.rs`) |
+| `sleep` | System goes to sleep | Central event loop (`src/server.rs`) |
 | `newdevice` | New device connected | Central event loop (`src/server.rs`) |
 | `removeddevice` | Device disconnected | Central event loop (`src/server.rs`) |
 | `page` | This device shows another page | Central event loop (`src/server.rs`) |
@@ -755,35 +816,44 @@ The following events are dispatched by the system and can be waited for using `w
 
 **Event Behavior:**
 - All events are dispatched through the central event loop (`src/server.rs`)
-- Event dispatching calls `check_pending_event()` on all devices
 - If a device has a pending `wait_for` with matching event type, actions resume
 - `wait_for` matches only on event type, not on specific details
 - Timeout: if event doesn't occur within timeout period, returns error (catchable with try/else)
-- User interactions (button press, encoder twist, touch events) cancel any pending action queue
+- Pressing a button that has actions, or using an encoder or the touch strip, cancels the actions of that device that are still waiting. The ones of `on_tick` are not cancelled.
 
 #### Example
 
-```
-12345678:
+```yaml
+colors:
+  dark: "0x202020"
+
+buttons:
+  back:
+    icon: back.png
+    actions:
+      - auto_jump:
+
+templates:
+  home_layout:
+    button1:
+      icon: kitty.png
+      actions:
+        - focus: kitty
+
+CL12345678:
   main_page: Welcome
   Welcome:
     button1:
       icon: kitty.png
-      background: background
+      background: dark
       actions:
         - focus: kitty
         - jump: Kitty
-    button2:
-      icon: thunderbird.png
-      actions:
-        - focus: thunderbird
-        - jump: Thunderbird
-    button3: button_from_termpate_1
-    button4: button_from_termpate_2
-   butt
+    button3: back   # a button from "buttons"
   Kitty:
-    window_name: kitty
-# ...
+    when:
+      window: kitty
+    button3: back
 
 8B840A19374D:
   restore_mode: last
@@ -791,10 +861,11 @@ The following events are dispatched by the system and can be waited for using `w
     inherits:
       - home_layout
   Firefox:
+    when:
+      window: firefox
     button4:
       icon: firefox.png
-      background: background
-    window_name: firefox
+      background: dark
 ```
 
 
@@ -807,6 +878,7 @@ Templates are reusable layouts applied to pages. Templates include button config
 The structure resembles a page configuration, with each template containing buttons and their actions.
 
 - `button#`: Each button configuration, similar to page buttons.
+- `encoders`: *(optional)* Encoder configurations, inherited one by one as the buttons are.
 - `inherits`: *(optional)* Templates can inherit from other templates, enabling multi-level inheritance.
 - `on_tick`: *(optional)* Tick actions that will be inherited by pages using this template.
 - `lock`: *(optional)* Boolean value that will be inherited by pages using this template. If true, pages inheriting this template will be locked (preventing automatic page switching on focus changes) unless the page explicitly overrides this value.
@@ -843,11 +915,17 @@ Template inheritance allows templates to inherit from other templates, and pages
 #### Inheritance Chain Example
 
 ```yaml
+services:
+  cpu:
+    exec: "LC_ALL=C top -bn1 | grep 'Cpu' | awk '{print $2}'"
+  memory:
+    exec: "free | awk 'NR==2{printf \"%.0f\", $3*100/$2}'"
+
 templates:
   # Base template - common right-side monitoring buttons
   common_right_buttons:
     on_tick:
-      - refresh:  # Auto-update dynamic buttons
+      - refresh: dynamic  # Auto-update dynamic buttons
     button6:
       dynamic: true
       text: "${time:%d/%m}\n${time:%H:%M}"
@@ -873,11 +951,17 @@ templates:
       icon: firefox.png
       actions: [focus: firefox, jump: Firefox]
 
-pages:
+default:
   Main:
     inherits:
       - home_layout  # Gets all of home_layout + common_right_buttons
     # Automatically has buttons 1, 2, 6, 12, 18 and on_tick
+
+  Kitty:
+    inherits:
+      - home_layout
+    when:
+      window: kitty
 
   Firefox:
     inherits:
@@ -885,7 +969,8 @@ pages:
     button2:  # Override button2 from home_layout
       icon: firefox_custom.png
       background: "0xFF0000"
-    window_name: firefox
+    when:
+      window: firefox
 ```
 
 **Result**: The `Main` page gets buttons 1, 2, 6, 12, 18 and on_tick. The `Firefox` page gets buttons 1, 6, 12, 18, on_tick, and its custom button2.
@@ -904,7 +989,7 @@ templates:
     button1: { icon: home.png }
     button2: { icon: back.png }
 
-pages:
+default:
   Main:
     inherits:
       - common_navigation  # Applied first
@@ -928,7 +1013,7 @@ templates:
       actions:
         - auto_jump:  # Manual "return to context" button
 
-pages:
+default:
   # Numpad inherits lock: true from template
   Numpad:
     inherits:
@@ -959,24 +1044,29 @@ pages:
 
 #### Cycle Detection
 
-The system detects circular inheritance and reports an error:
+The system detects circular inheritance and reports an error, when a page inherits one of the templates:
 
 ```yaml
 templates:
   template_a:
     inherits: [template_b]
   template_b:
+    inherits: [template_a]
+
+default:
+  Main:
     inherits: [template_a]  # Error: Circular inheritance!
 ```
 
-**Error message**: `Circular template inheritance detected: template_a → template_b → template_a`
+**Error message**: `Error resolving templates for page 'Main': Circular template inheritance detected: template_a → template_b → template_a`
 
 #### Override Behavior
 
 - **Buttons**: Child buttons completely replace parent buttons with the same name
 - **on_tick**: Child's `on_tick` completely replaces parent's `on_tick` (not merged)
 - **lock**: Child's `lock` completely replaces parent's `lock` (not merged). If child doesn't specify lock, parent's value is inherited
-- **Other fields** (window_name): Page-specific, not inherited from templates
+- **Encoders**: A child's encoder completely replaces the parent's encoder with the same number
+- **when**: Page-specific, not allowed in templates
 
 #### Best Practices
 
@@ -997,6 +1087,10 @@ buttons:
     icon: 0.png
     actions:
     - key: "0"
+
+default:
+  Main:
+    button3: num0
 ```
 
 ### Macros
@@ -1056,7 +1150,7 @@ buttons:
   button1:
     actions:
       - macro: send_greeting
-          name: Alice  # Types "Hello Alice!"
+        name: Alice  # Types "Hello Alice!"
 ```
 
 #### Example 1: Simple Macro (No Parameters)
@@ -1091,8 +1185,8 @@ buttons:
   button1:
     actions:
       - macro: focus_and_refresh
-          app: chrome
-          key: "Ctrl+r"
+        app: chrome
+        key: "Ctrl+r"
 ```
 
 #### Example 3: Nested Macros
@@ -1108,7 +1202,7 @@ macros:
       - try:
           - focus: ${app}
         else:
-          - return:  # Quietly stop if app not found
+          - fail:    # Stops the macro that called this one too
       - wait: 0.1
 
   focus_and_act:
@@ -1117,15 +1211,15 @@ macros:
       action_key: F5
     actions:
       - macro: safe_focus
-          app: ${app}
+        app: ${app}
       - key: ${action_key}
 
 buttons:
   button1:
     actions:
       - macro: focus_and_act
-          app: thunderbird
-          action_key: "Ctrl+Shift+A"
+        app: thunderbird
+        action_key: "Ctrl+Shift+A"
 ```
 
 #### Example 4: Macro with WaitFor
@@ -1137,7 +1231,6 @@ macros:
   guaranteed_focus:
     params:
       app: firefox
-      retry_delay: "0.5"
     actions:
       - try:
           - focus: ${app}
@@ -1151,7 +1244,7 @@ buttons:
   button1:
     actions:
       - macro: guaranteed_focus
-          app: ferdium
+        app: ferdium
       - key: "Ctrl+1"  # Executes after focus succeeds
 ```
 
@@ -1172,7 +1265,7 @@ buttons:
     actions:
       - try:
           - macro: critical_operation
-              target: vscode
+            target: vscode
         else:
           - text: "Operation failed!"
 ```
@@ -1207,14 +1300,14 @@ buttons:
   button1:
     actions:
       - macro: validate_and_act
-          app: firefox
+        app: firefox
       - text: "Done"  # Always executes
 
   button2:
     actions:
       - try:
           - macro: strict_validate
-              app: nonexistent
+            app: nonexistent
         else:
           - text: "Failed!"  # Executes if macro fails
 ```
@@ -1242,28 +1335,30 @@ buttons:
     icon: slack.png
     actions:
       - macro: switch_ferdium_channel
-          channel: "1"
-          message: "Hello team!"
+        channel: "1"
+        message: "Hello team!"
 
   button2:
     icon: discord.png
     actions:
       - macro: switch_ferdium_channel
-          channel: "2"
-          message: "Status update"
+        channel: "2"
+        message: "Status update"
 ```
 
 #### Important Notes
 
 - **Parameter Scope**: Each macro call has isolated parameter scope. Nested macros receive their own parameter values.
-- **Recursive Macros**: Macros can call themselves recursively. Be cautious—infinite recursion will cause a stack overflow.
-- **Type Conversion**: Parameter values are strings. When substituted into numeric fields (like `wait`), they're parsed automatically by YAML.
+- **Recursive Macros**: A macro may call itself as its last action, after a `wait`, and so repeat until another button is pressed. One that calls itself without a pause ends with an error.
+- **Values are strings**: Numbers need quotes in the call (`channel: "1"`). A parameter cannot take the place of a number: `wait: ${delay}`, `timeout: ${delay}` and `refresh: ${button}` fail when the macro is called.
 - **Error Handling**: If a macro is not found or parameter substitution fails, an error is raised that can be caught with try/else.
 - **Late Binding**: Macros are expanded at button press time, not configuration load time.
 
 ## Dynamic Parameters
 
-Dynamic parameters allow button text to display real-time information that updates automatically. Parameters are evaluated when buttons are refreshed and use the `${provider:argument}` syntax.
+Dynamic parameters show real-time information in a button's `text`, in its `icon` and in the `value` of its graphics. They use the `${provider:argument}` syntax and are evaluated whenever the button is drawn. They are not evaluated in actions.
+
+A button is drawn again only by `refresh`, or when its page is shown: a new value of a service or of a variable does not draw it by itself. So a page with such buttons needs `- refresh: dynamic` in its `on_tick`.
 
 ### Available Providers
 
@@ -1308,14 +1403,14 @@ References a background service's cached output. Services must be defined in the
 ```yaml
 services:
   cpu:
-    exec: "top -bn1 | grep 'Cpu' | awk '{print $2}'"
+    exec: "LC_ALL=C top -bn1 | grep 'Cpu' | awk '{print $2}'"
   memory:
     exec: "free -m | awk 'NR==2{printf \"%.0f%%\", $3*100/$2}'"
 
-pages:
+default:
   Main:
     on_tick:
-      - refresh:  # Update dynamic buttons every second
+      - refresh: dynamic  # Update dynamic buttons at every tick
 
     button1:
       dynamic: true
@@ -1341,26 +1436,35 @@ Displays built-in system metrics without requiring background services. KeyDeck 
 | `cpumax` | Highest usage among all CPU cores (percentage) |
 | `cpuavg` | Average CPU usage across all cores (percentage) |
 | `ram` | RAM usage percentage (used vs total) |
-| `tempcpu` | CPU package temperature in °C |
+| `tempcpu` | CPU temperature in °C |
 | `tempgpu` | GPU temperature in °C (if sensors exposed) |
 | `tempnvme` | NVMe controller temperature in °C (if sensors exposed) |
 
-Temperature metrics are flexible: any value starting with `temp` attempts to match an available sensor label. For example, `${system:tempchipset}` will search for a sensor whose label contains "chipset". When a sensor does not exist or the system restricts access, the provider returns "⚠".
+Temperatures have one decimal. Any value starting with `temp` and a name attempts to match an available sensor label. For example, `${system:tempchipset}` will search for a sensor whose label contains "chipset". When a sensor does not exist or the system restricts access, the provider returns "⚠".
 
 **Examples:**
 
 ```yaml
-button_cpu:
+button1:
   dynamic: true
   text: "CPU ${system:cpumax}%"
 
-button_ram:
+button2:
   dynamic: true
   text: "RAM ${system:ram}%"
 
-button_temp:
+button3:
   dynamic: true
   text: "CPU ${system:tempcpu}°C"
+```
+
+#### 5. Context Variable Provider (`${var:NAME}`)
+
+Shows a [context variable](#context-variables), set by `keydeck --set`, by the `set` action or by `exec` with `into`. It is empty when the variable is not set.
+
+```yaml
+button1:
+  text: "${var:mode}"
 ```
 
 ### Combining Multiple Providers
@@ -1378,7 +1482,7 @@ button1:
 ```yaml
 services:
   cpu:
-    exec: "top -bn1 | grep 'Cpu' | awk '{print $2}'"
+    exec: "LC_ALL=C top -bn1 | grep 'Cpu' | awk '{print $2}'"
   memory:
     exec: "free -m | awk 'NR==2{printf \"%.0f%%\", $3*100/$2}'"
   disk:
@@ -1387,10 +1491,10 @@ services:
     exec: "uptime -p | sed 's/up //'"
     interval: 60
 
-pages:
+default:
   Dashboard:
     on_tick:
-      - refresh:  # Auto-update all dynamic buttons
+      - refresh: dynamic  # Auto-update all dynamic buttons
 
     button1:
       dynamic: true
@@ -1420,12 +1524,12 @@ pages:
     button15:
       text: "Refresh"
       actions:
-        - refresh:  # Manual refresh button
+        - refresh: dynamic  # Manual refresh button
 ```
 
 ### Automatic Dynamic Detection
 
-**New in this version**: Buttons are automatically detected as dynamic based on their content. You no longer need to manually add `dynamic: true` in most cases!
+Buttons are automatically detected as dynamic based on their content, so `dynamic: true` is not needed in most cases.
 
 #### How It Works
 
@@ -1435,6 +1539,8 @@ At configuration load time, KeyDeck scans all buttons and automatically detects 
 - `${time:FORMAT}` - Time provider
 - `${env:VAR}` - Environment variable
 - `${service:NAME}` - Service provider
+- `${system:METRIC}` - System provider
+- `${var:NAME}` - Context variable
 
 **Non-dynamic patterns** (no colon - these are macro parameters):
 - `${param}` - Macro parameter placeholder
@@ -1444,10 +1550,13 @@ At configuration load time, KeyDeck scans all buttons and automatically detects 
 
 The automatic detection analyzes:
 1. **Button text** field (both simple and detailed variants)
-2. **Button draw.value** field (graphics data sources)
-3. **Button actions** (exec, text, key, focus commands)
-4. **Macro calls** - both call-site parameters and macro body content
-5. **Nested actions** (try/else, and, or, not blocks)
+2. **Button icon** field
+3. **Button draw.value** field (graphics data sources)
+4. **Button actions** (exec, text, key, focus commands)
+5. **Macro calls** - both call-site parameters and macro body content
+6. **Nested actions** (try/else, and, or, not blocks)
+
+A pattern in an action makes the button dynamic, but it is not replaced by its value there.
 
 #### Examples
 
@@ -1458,13 +1567,12 @@ button1:
 
 button2:
   draw:
-    type: bar
+  - type: bar
     value: ${service:memory}     # Automatically dynamic ✓
     range: [0, 100]
 
 button3:
-  actions:
-    - exec: "notify-send 'Time' '${time:%H:%M}'"  # Automatically dynamic ✓
+  icon: "state_${var:mode}.png"  # Automatically dynamic ✓
 ```
 
 **Manual override** (when needed):
@@ -1480,14 +1588,8 @@ button5:
 
 #### Edge Cases and Limitations
 
-**Unsupported patterns** (will cause undefined behavior):
-- Macro parameter names containing colons: `${key:value}` as a parameter name
-- These are extremely rare and violate naming conventions
-
-**Safe workarounds**:
-- If a macro contains dynamic content, calling that macro makes the button dynamic
-- Nested macros are fully supported with cycle detection
-- Macro parameters can contain dynamic values at call sites
+- A macro parameter with a colon in its name makes the button dynamic, as it looks like a provider. Avoid it.
+- A macro with dynamic patterns, or a call that gives it one, makes the button dynamic. The pattern itself is not replaced by its value.
 
 #### Best Practices
 
@@ -1614,17 +1716,24 @@ Multiple bars with support for all 4 directions.
 **Example - Vertical bars (default)**:
 ```yaml
 services:
-  cpu_cores:
-    exec: "top -bn1 | awk '/Cpu/ {print $2}' | head -4 | tr '\n' ' '"
+  cpu_cores:    # the first four cores, over half a second
+    exec: |
+      (grep '^cpu[0-3] ' /proc/stat; sleep 0.5; grep '^cpu[0-3] ' /proc/stat) |
+      awk '{t=0; for (i=2; i<=9; i++) t+=$i; d=$5+$6
+            if ($1 in T) printf "%d ", 100*(1-(d-D[$1])/(t-T[$1])); T[$1]=t; D[$1]=d}'
 
-button3:
-  draw:
-  - type: multi_bar
-    value: ${service:cpu_cores}
-    range: [0, 100]
-    color: "#ff00ff"
-    bar_spacing: 2
-  text: "Cores"
+default:
+  Main:
+    on_tick:
+      - refresh: dynamic
+    button3:
+      draw:
+      - type: multi_bar
+        value: ${service:cpu_cores}
+        range: [0, 100]
+        color: "#ff00ff"
+        bar_spacing: 2
+      text: "Cores"
 ```
 
 **Example - Horizontal bars**:
@@ -1644,19 +1753,19 @@ button4:
 #### Required Parameters
 
 - **type**: Graphic type (`gauge`, `bar`, `multi_bar`)
-- **value**: Data source using `${service:name}` syntax (or static number for testing)
+- **value**: Data source, such as `${service:name}` or `${system:ram}` (or a static number in quotes, for testing)
 - **range**: Array `[min, max]` defining the value range
 
 #### Optional Parameters
 
-- **color**: Solid color in hex format (`"#RRGGBB"` or `"0xRRGGBB"`). Default: white
+- **color**: Solid color in hex format (`"#RRGGBB"` or `"0xRRGGBB"`) or a named color. Default: white
 - **color_map**: Gradient color map with smooth interpolation (see [Color Gradients](#color-gradients))
 - **width**: Graphic width in pixels. Default: button width minus padding
 - **height**: Graphic height in pixels. Default: button height minus padding
-- **position**: Array `[x, y]` for top-left position. Default: centered
+- **position**: Array `[x, y]` for top-left position. Default: `[padding, padding]`
 - **padding**: Padding around graphic in pixels. Default: 5
 - **direction**: Fill direction for bars (`bottom_to_top`, `top_to_bottom`, `left_to_right`, `right_to_left`)
-- **segments**: Number of discrete blocks for segmented display (VU meter style). Default: continuous fill
+- **segments**: Number of discrete blocks for segmented display (VU meter style), for bars only. Default: continuous fill
 - **bar_spacing**: Spacing between bars for multi_bar types in pixels. Default: 2
 
 ### Color Gradients
@@ -1707,7 +1816,7 @@ draw:
 
 **VU Meter Example**:
 ```yaml
-button_audio:
+button1:
   draw:
   - type: bar
     value: ${service:audio_level}
@@ -1727,18 +1836,16 @@ button_audio:
 ```yaml
 services:
   cpu:
-    exec: "top -bn1 | grep 'Cpu' | awk '{print $2}' | sed 's/%Cpu(s)://'"
+    exec: "LC_ALL=C top -bn1 | grep 'Cpu' | awk '{print $2}' | sed 's/%Cpu(s)://'"
   memory:
     exec: "free | awk 'NR==2{printf \"%.0f\", $3*100/$2}'"
   disk:
     exec: "df -h / | tail -1 | awk '{print $5}' | sed 's/%//'"
-  network_speed:
-    exec: "cat /sys/class/net/eth0/statistics/rx_bytes"
 
-pages:
+default:
   Dashboard:
     on_tick:
-      - refresh:  # Update all dynamic buttons every second
+      - refresh: dynamic  # Update all dynamic buttons at every tick
 
     button1:
       dynamic: true
@@ -1781,15 +1888,18 @@ pages:
 
 ```yaml
 services:
-  cpu_cores:
-    exec: "top -bn2 -d 0.5 | awk '/Cpu/ {print 100-$8}' | tail -4 | tr '\n' ' '"
+  cpu_cores:    # the first four cores, over half a second
+    exec: |
+      (grep '^cpu[0-3] ' /proc/stat; sleep 0.5; grep '^cpu[0-3] ' /proc/stat) |
+      awk '{t=0; for (i=2; i<=9; i++) t+=$i; d=$5+$6
+            if ($1 in T) printf "%d ", 100*(1-(d-D[$1])/(t-T[$1])); T[$1]=t; D[$1]=d}'
     interval: 1
     timeout: 3
 
-pages:
+default:
   Main:
     on_tick:
-      - refresh:
+      - refresh: dynamic
 
     button1:
       dynamic: true
@@ -1807,19 +1917,19 @@ pages:
       text: "CPU Cores"
 ```
 
-#### Audio VU Meters (Stereo)
+#### Volume (Stereo)
 
 ```yaml
 services:
   audio_left:
     exec: "pactl list sinks | grep 'Volume:' | awk '{print $5}' | sed 's/%//'"
-    interval: 0.1
   audio_right:
     exec: "pactl list sinks | grep 'Volume:' | awk '{print $12}' | sed 's/%//'"
-    interval: 0.1
 
-pages:
+default:
   Audio:
+    on_tick:
+      - refresh: dynamic
     button1:
       dynamic: true
       draw:
@@ -1852,8 +1962,8 @@ pages:
 ### Best Practices
 
 1. **Combine with services**: Graphics work best with background services providing real-time data
-2. **Mark as dynamic**: Always use `dynamic: true` for buttons with draw configs that reference services
-3. **Use on_tick for updates**: Configure `on_tick: - refresh:` in your page to auto-update graphics
+2. **Dynamic by itself**: A button whose graphics have `${...}` in their `value` needs no `dynamic: true`
+3. **Use on_tick for updates**: Put `- refresh: dynamic` in the `on_tick` of your page to auto-update graphics
 4. **Choose appropriate types**:
    - Gauge: Rotary-style indicators (RPM, speed, percentage)
    - Bar: Linear metrics (percentages, speeds). Use `segments` for segmented VU meter style
@@ -1865,14 +1975,13 @@ pages:
 
 **Graphics not showing**:
 - Verify service is defined and running
-- Check value is numeric (use `echo ${service:name}` for debugging)
-- Ensure `dynamic: true` is set
-- Confirm `on_tick` includes `refresh:`
+- Check that the value is a plain number, `45.2` and not `45%` or `45,2` (show it with `text: "${service:name}"`)
+- Make sure `dynamic: false` is not set
+- Confirm `on_tick` includes `refresh: dynamic`
 
 **Wrong colors**:
 - Verify hex color format: `"#RRGGBB"` or `"0xRRGGBB"`
 - Check color_map thresholds are in 0-100 range
-- Ensure thresholds are in ascending order
 
 **Multi-bar not displaying all bars**:
 - Verify service returns space-separated values
