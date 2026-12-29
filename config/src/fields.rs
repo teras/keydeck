@@ -6,7 +6,7 @@
 use super::model;
 use crate::render::Colors;
 use crate::KeyDeckConf;
-use ialos::{Answer, Layout, Ui};
+use ialos::{Answer, ColorShows, Layout, Ui};
 use indexmap::IndexMap;
 use std::collections::HashSet;
 
@@ -88,7 +88,7 @@ impl Form {
         let mut r = false;
         ui.scope(key, |ui| ui.row(|ui| {
             // what is no colour, or a wrong one, is shown as none
-            let button = ui.color(name, &mut rgb).unset(known.is_err());
+            let button = ui.color(name, &mut rgb).shows(if known.is_err() { ColorShows::None } else { ColorShows::Value });
             let picked = if none { button.clearable() } else { button }.changed();
             if ui.answered(name, Answer::CLICKED) { self.before = c.clone(); } // it opens
             let now = if ui.answered(name, Answer::CANCELLED) { Some(self.before.clone().unwrap_or_default()) }
