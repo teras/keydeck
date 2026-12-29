@@ -105,14 +105,16 @@ impl App {
     fn icon(&mut self, ui: &mut Ui, b: &mut Button, off: bool) -> bool {
         let dir = crate::get_icon_dir_path();
         let mut take: Option<Option<String>> = None;
-        let img = b.icon.as_ref().and_then(|i| crate::render::find(i, Some(&dir))).and_then(|p| self.pics.file(&p));
+        let file = b.icon.as_ref().and_then(|i| crate::render::find(i, Some(&dir)));
+        let img = file.as_ref().and_then(|p| self.pics.file(p));
+        let missing = b.icon.is_some() && img.is_none() && !file.is_some_and(|p| self.pics.coming(&p));
         part(ui, "Icon", &format!("A picture can be dropped here from another program. They are kept in {}", dir.display()), |ui| {
             ui.boxed(Layout::row().gap(8.0).key("icon"), |ui| {
                 let pressed = if img.is_some() { ui.tip("Choose an icon").image_button("Choose an icon", img, 52.0, 52.0, false, None) } else { ui.icon_button("image", "Choose an icon").clicked() };
                 if pressed { self.icons.open = !self.icons.open; self.icons.search.clear(); }
                 ui.boxed(Layout::column().gap(2.0), |ui| {
                     ui.text(b.icon.as_deref().unwrap_or("None"), ialos::TextOptions { max_lines: 1, ..Default::default() });
-                    if b.icon.is_some() && img.is_none() && !self.pics.busy() { ui.caption("There is no such picture"); }
+                    if missing { ui.caption("There is no such picture"); }
                 });
                 if b.icon.is_some() && !off && ui.icon_button("x", "Without an icon").clicked() { take = Some(None); }
                 let mut open = self.icons.open && !off;

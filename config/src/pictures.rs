@@ -98,5 +98,6 @@ impl Pictures {
         let now = self.frame;
         self.old.extend(self.known.drain().filter_map(|(_, (s, _))| if let State::Here(i) = s { Some((now, i)) } else { None }));
     }
-    pub fn busy(&self) -> bool { self.known.values().any(|(s, _)| matches!(s, State::Coming)) }
+    /// Whether this one is still read.
+    pub fn coming(&self, p: &std::path::Path) -> bool { matches!(self.known.get(&format!("file {}", p.display())), Some((State::Coming, _))) }
 }
