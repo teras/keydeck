@@ -277,7 +277,7 @@ impl App {
         // Alt held shows where the buttons lead, not while a field has the keyboard to itself
         let alt = ui.mods() == ialos::Mod::ALT && !self.form.typing;
         if alt != self.alt { self.alt = alt; self.walk = !self.walk; }
-        if ui.key("s", ialos::Mod::CTRL) { self.apply(); }
+        if ui.key("s", ialos::Mod::SHORTCUT) { self.apply(); }
         self.form.begin(&self.conf, &self.serial());
         let room = ui.area("all").0;
         ui.boxed(Layout::column().gap(0.0).fill().key("all"), |ui| {
@@ -331,7 +331,7 @@ impl App {
             });
             if ui.tip("Look for decks, and go back to the configuration that is applied").button("Reload").icon("refresh-cw").ghost().clicked() { self.reload(); }
             let changed = self.changed();
-            if ui.tip("Save the configuration and use it on the decks (Ctrl+S)").button("Apply").primary().enabled(changed).clicked() { self.apply(); }
+            if ui.tip(if cfg!(target_os = "macos") { "Save the configuration and use it on the decks (Cmd+S)" } else { "Save the configuration and use it on the decks (Ctrl+S)" }).button("Apply").primary().enabled(changed).clicked() { self.apply(); }
             if let Some(t) = &self.applied { ui.caption(format!("Applied {t}")); }
         });
     }

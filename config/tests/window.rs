@@ -139,6 +139,7 @@ fn the_window() {
     assert!(serde_yaml_ng::to_string(u.detailed("Main", 8)).unwrap().contains("${service:cpu} ok"), "the caret is after it");
 
     // what it does: an action of another kind, its order, its fields
+    u.w().resize(1200, 1000); // the folder for temporary files has a long name on some systems, and is written above them
     u.click(BUTTON, "Add an action");
     u.w().choose("Page", "Web");
     u.click(BUTTON, "Add an action");
@@ -151,10 +152,11 @@ fn the_window() {
     u.w().click(FIELD, "firefox");
     u.w().type_text("kate");
     assert_eq!(macros(&u).params["what"], "kate");
+    u.w().resize(1200, 800);
 
     // applied: on the deck, and in the file as the server reads it
     assert!(u.t.data.changed());
-    u.w().key_with("s", ialos::Mod::CTRL);
+    u.w().key_with("s", ialos::Mod::SHORTCUT);
     assert!(!u.t.data.changed() && u.t.data.error.is_none(), "{:?}", u.t.data.error);
     u.step(1);
     let when = format!("Applied {}", u.t.data.applied.clone().unwrap());
@@ -346,7 +348,7 @@ fn the_window() {
     assert!(!u.w().find_any("1 of 5").is_empty(), "by its time too");
     u.w().type_text("nothing");
     assert!(!u.w().find_any("No line is like this").is_empty());
-    u.w().key_with("a", ialos::Mod::CTRL);
+    u.w().key_with("a", ialos::Mod::SHORTCUT);
     u.w().key("Backspace");
     u.click(TAB, "Errors");
     assert!(!u.w().find_any("2 of 5").is_empty(), "an error, with all of its lines");
@@ -481,7 +483,7 @@ fn the_window() {
     assert!(!u.w().has(BUTTON, "No color"), "a named one is a colour");
     u.w().key("Escape");
     u.w().resize(1200, 800);
-    u.w().key_with("s", ialos::Mod::CTRL);
+    u.w().key_with("s", ialos::Mod::SHORTCUT);
     assert!(!draft.exists() && !u.t.data.changed());
 
     let p = u.t.app.problems();
