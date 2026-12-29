@@ -183,11 +183,16 @@ pub fn send_key_combination(combination: &str) -> Result<(), String> {
                 .key(*key, Direction::Press)
                 .map_err(|e| format!("Failed to press key: {e}"))?;
         }
+        // held as by a finger: a program may look at which keys are down only when it comes to it (Notepad)
+        #[cfg(target_os = "windows")]
+        std::thread::sleep(std::time::Duration::from_millis(50));
         for key in keys.iter().rev() {
             enigo
                 .key(*key, Direction::Release)
                 .map_err(|e| format!("Failed to release key: {e}"))?;
         }
+        #[cfg(target_os = "windows")]
+        notepad::keys_were_sent();
         Ok(())
     })
 }
@@ -202,6 +207,8 @@ pub fn send_key_combination(combination: &str) -> Result<(), String> {
 /// dedicated key presses.
 pub fn send_string(text: &str) -> Result<(), String> {
     let chars = process_escape_sequences(text);
+    #[cfg(target_os = "windows")]
+    if notepad::typed(&chars) { return Ok(()); }
     with_enigo(|enigo| {
         let mut buffer = String::new();
         for ch in chars {
@@ -233,4 +240,41 @@ pub fn send_string(text: &str) -> Result<(), String> {
         }
         Ok(())
     })
+}
+
+/// The field of Windows 11's Notepad looks up which letter a key is only when it comes to it, and by then it is the last one of the
+/// text: "Hello" and then the same letter over and over. It would need 40 ms for each. So it is given the letters themselves.
+#[cfg(target_os = "windows")]
+mod notepad {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetGUIThreadInfo, SendMessageTimeoutW, GUITHREADINFO, SMTO_ABORTIFHUNG, WM_CHAR, WM_KEYDOWN, WM_KEYUP};
+
+    /// When keys were last sent: a letter that is given goes before a key that waits still.
+    static KEYS: Mutex<Option<Instant>> = Mutex::new(None);
+    const FOR_KEYS: Duration = Duration::from_millis(400);
+    pub fn keys_were_sent() { *KEYS.lock().unwrap() = Some(Instant::now()); }
+
+    /// Types it, if that is where the keyboard is. False: it is elsewhere, and nothing was typed.
+    pub fn typed(text: &[char]) -> bool {
+        let mut g = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let mut name = [0u16; 32];
+        // SAFETY: both only write in what they are given
+        let n = unsafe { if GetGUIThreadInfo(0, &mut g).is_err() { return false; } GetClassNameW(g.hwndFocus, &mut name) };
+        if String::from_utf16_lossy(&name[..n.max(0) as usize]) != "RichEditD2DPT" { return false; }
+        if let Some(t) = *KEYS.lock().unwrap() { std::thread::sleep(FOR_KEYS.saturating_sub(t.elapsed())); }
+        // SAFETY: a message with numbers alone; it comes back when it is done, or when the window is gone or hangs
+        let give = |m: u32, w: u16, l: u32| unsafe { SendMessageTimeoutW(g.hwndFocus, m, WPARAM(w as usize), LPARAM(l as i32 as isize), SMTO_ABORTIFHUNG, 1000, None).0 != 0 };
+        for (i, c) in text.iter().enumerate() {
+            // the keys that are no letters: Return and Escape, with their place on the keyboard
+            let key = match c { '\n' | '\r' => Some((13, 0x1C)), '\x1b' => Some((27, 1)), _ => None };
+            let done = match key {
+                Some((vk, place)) => give(WM_KEYDOWN, vk, place << 16 | 1) && give(WM_KEYUP, vk, 0xC000_0001 | place << 16),
+                None => c.encode_utf16(&mut [0; 2]).iter().all(|u| give(WM_CHAR, *u, 1)),
+            };
+            if !done { if i == 0 { return false; } error_log!("The text was not typed whole: the window does not answer"); break; }
+        }
+        true
+    }
 }
