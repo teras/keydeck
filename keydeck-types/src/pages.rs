@@ -615,14 +615,19 @@ pub enum Direction {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "lowercase", untagged)]
 pub enum RefreshTarget {
-    /// Refresh all dynamic buttons (explicit "dynamic" string)
-    Dynamic(String),
+    /// Refresh all dynamic buttons (the word "dynamic", and no other)
+    Dynamic(#[serde(deserialize_with = "only_dynamic")] String),
 
     /// Refresh a single button by index
     Single(u8),
 
     /// Refresh multiple buttons by index
     Multiple(Vec<u8>),
+}
+
+fn only_dynamic<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if s == "dynamic" { Ok(s) } else { Err(serde::de::Error::custom(format!("'{s}' is not 'dynamic' or a button's number"))) }
 }
 
 fn default_refresh_target() -> RefreshTarget {
@@ -759,6 +764,13 @@ mod when_tests {
 
     fn parse_page(yaml: &str) -> Page {
         serde_yaml_ng::from_str(yaml).expect("page should parse")
+    }
+
+    #[test]
+    fn refresh_takes_one_word() {
+        let of = |y: &str| serde_yaml_ng::from_str::<Action>(y);
+        for y in ["refresh: dynamic", "refresh: 5", "refresh: [1, 2]"] { assert!(of(y).is_ok(), "{y}"); }
+        for y in ["refresh: foo", "refresh: '3'", "refresh:"] { assert!(of(y).is_err(), "{y}"); }
     }
 
     #[test]

@@ -715,6 +715,13 @@ impl PagedDevice {
         keys::keyboard_ready(move |error| send(&tx, DeviceEvent::KeyboardReady { error }))
     }
 
+    /// Sets a context variable for what follows in the same list too; an empty value clears it. The pages are looked at after the list.
+    fn set_var(&self, key: String, value: &str) {
+        if crate::context::set_var(&self.context_vars, key, (!value.is_empty()).then(|| value.to_string())) {
+            send(&self.event_tx, DeviceEvent::ContextChanged);
+        }
+    }
+
     /// One action that has no others in it.
     fn perform(&self, action: Action) -> Result<(), String> {
             match action {
@@ -741,18 +748,9 @@ impl PagedDevice {
                             ));
                         }
 
-                        // Capture trimmed stdout into a context variable. Same clear-on-empty
-                        // grammar as `Action::Set`, routed through the same event so it reuses
-                        // the central dedup + page re-evaluation in engine.rs.
+                        // The trimmed output into a context variable; an empty one clears it
                         if let Some(key) = into {
-                            let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                            send(
-                                &self.event_tx,
-                                DeviceEvent::SetContextVar {
-                                    key,
-                                    value: if value.is_empty() { None } else { Some(value) },
-                                },
-                            );
+                            self.set_var(key, String::from_utf8_lossy(&output.stdout).trim());
                         }
                     } else {
                         // Asynchronous: fire and forget, but reap the child in a
@@ -766,23 +764,11 @@ impl PagedDevice {
                     }
                 }
                 Action::Set { set } => {
-                    // Set a context variable in-daemon, same key=value grammar as
-                    // `--set` (empty value clears). Routed through the event loop so
-                    // it reuses the central dedup + page re-evaluation in engine.rs.
-                    let (key, value) = match set.split_once('=') {
-                        Some((k, v)) => (k.trim().to_string(), v.to_string()),
-                        None => (set.trim().to_string(), String::new()),
-                    };
-                    if key.is_empty() {
+                    let (key, value) = set.split_once('=').unwrap_or((&set, ""));
+                    if key.trim().is_empty() {
                         return Err(format!("set action requires key=value, got '{}'", set));
                     }
-                    send(
-                        &self.event_tx,
-                        DeviceEvent::SetContextVar {
-                            key,
-                            value: if value.is_empty() { None } else { Some(value) },
-                        },
-                    );
+                    self.set_var(key.trim().to_string(), value);
                 }
                 Action::Jump { jump } => {
                     self.set_page(&jump, false)?;

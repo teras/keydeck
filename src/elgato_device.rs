@@ -271,6 +271,10 @@ impl KeydeckDevice for ElgatoDevice {
         (rows as usize, cols as usize)
     }
 
+    fn encoder_count(&self) -> usize {
+        self.kind.encoder_count() as usize
+    }
+
     fn reset(&self) -> Result<(), DeviceError> {
         ElgatoDevice::reset(self).map_err(DeviceError::from)
     }

@@ -192,19 +192,16 @@ impl KeyDeckConfLoader {
             })?
         };
 
-        Self::resolve(conf)
+        Self::resolve(conf).map_err(|e| format!("Error in config file: {}\n{}", path.display(), e))
     }
 
     /// Checks a configuration and puts into each page what it inherits.
     pub fn resolve(mut conf: KeyDeckConf) -> Result<KeyDeckConf, String> {
-        let path = get_default_config_path();
-
         // Validate tick_time is within range (1-60 seconds)
         if !(1.0..=60.0).contains(&conf.tick_time) {
             return Err(format!(
-                "Error: tick_time must be between 1 and 60 seconds\nCurrent value: {}\n\nPlease update your config file at {}",
-                conf.tick_time,
-                path.display()
+                "Error: tick_time must be between 1 and 60 seconds\nCurrent value: {}",
+                conf.tick_time
             ));
         }
 
@@ -216,10 +213,9 @@ impl KeyDeckConfLoader {
             for (template_name, template) in templates {
                 if template.when.is_some() {
                     return Err(format!(
-                        "Error: Template '{}' has a 'when' (or legacy 'window_name') field\nAuto-switch conditions are only valid in pages, not templates.\nTemplates are never directly displayed, so window/context matching doesn't apply.\n\nPlease remove the 'when'/'window_name' field from template '{}'\nConfig file: {}",
+                        "Error: Template '{}' has a 'when' (or legacy 'window_name') field\nAuto-switch conditions are only valid in pages, not templates.\nTemplates are never directly displayed, so window/context matching doesn't apply.\n\nPlease remove the 'when'/'window_name' field from template '{}'",
                         template_name,
-                        template_name,
-                        path.display()
+                        template_name
                     ));
                 }
             }

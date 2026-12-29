@@ -409,7 +409,7 @@ impl DeviceManager {
 
     pub fn info_device(&mut self, identifier: String) -> Result<(), String> {
         for device in &mut self.devices {
-            if device.device_id() == identifier || device.serial().trim() == identifier {
+            if device.device_id().eq_ignore_ascii_case(&identifier) || device.serial().trim().eq_ignore_ascii_case(&identifier) {
                 let button_count = device.button_count();
                 let (img_width, img_height) = device.button_image_size();
                 let (rows, cols) = device.button_layout();

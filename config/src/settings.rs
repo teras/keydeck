@@ -52,7 +52,7 @@ fn when_of(g: &[Vec<(String, String)>]) -> Option<When> {
     }).collect::<IndexMap<_, _>>()).filter(|g| !g.is_empty()).collect();
     (!groups.is_empty()).then_some(When { groups })
 }
-const KEYS: [&str; 4] = ["window", "class", "title", "context"];
+const KEYS: [&str; 4] = ["window", "class", "title", "terminal_app"];
 
 impl App {
     /// A page or a template.

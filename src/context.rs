@@ -19,6 +19,24 @@ pub fn new_context_vars() -> ContextVars {
     Arc::new(RwLock::new(IndexMap::new()))
 }
 
+/// Sets a variable, or clears it (`None`). Whether it was another one before.
+pub fn set_var(vars: &ContextVars, key: String, value: Option<String>) -> bool {
+    let mut vars = vars.write().unwrap();
+    let changed = match value {
+        Some(v) if vars.get(&key) == Some(&v) => false,
+        Some(v) => {
+            verbose_log!("Context variable {}={}", key, v);
+            vars.insert(key, v);
+            true
+        }
+        None => vars.shift_remove(&key).inspect(|_| verbose_log!("Context variable {} cleared", key)).is_some(),
+    };
+    drop(vars);
+    #[cfg(unix)]
+    if changed { crate::listener_context::value_changed(); }
+    changed
+}
+
 /// A pull-style context source that the daemon must poke when a matching window
 /// gains focus (e.g. an in-daemon D-Bus resolver). The core knows nothing about
 /// what the source is — the `pattern` and the `on_focus` hook are supplied by the

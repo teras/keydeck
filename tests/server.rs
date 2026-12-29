@@ -89,6 +89,11 @@ default:
     when: {away: y}
     button10: {actions: [{set: wrong=1}]}
     button11: {background: '0x010203', actions: [{jump: Second}]}
+  Shown:
+    when: {shown: y}
+    button1: {text: '${var:bar}', background: '0x101010', actions: [{set: bar=MMM}, {refresh: 1}]}
+    button2: {actions: [{set: bar=}, {refresh: 1}]}
+    button3: {actions: [{exec: 'echo MMM', into: bar}, {refresh: 1}]}
 ";
 
 fn actions(e: &Told) {
@@ -129,6 +134,15 @@ fn actions(e: &Told) {
     std::thread::sleep(Duration::from_millis(100));
     assert!(!is("wrong"), "it was pressed on another page");
     deck::press(11); until("back", || colour(11).is_none());
+    // a variable counts at once: what is after it in the same list draws the new one
+    send_context_var("away="); until("cleared", || !is("away"));
+    send_context_var("shown=y"); until("the page that shows it", || colour(1) == Some([16, 16, 16]));
+    let written = || deck::shown(1).is_some_and(|i| i.pixels().any(|p| p.0[0] > 200));
+    assert!(!written());
+    deck::press(1); until("the variable that was just set", written);
+    deck::press(2); until("and cleared", || !written());
+    deck::press(3); until("and what a command said", written);
+    send_context_var("shown="); until("back again", || colour(12) == Some([255, 0, 0]));
     // the user is asked before the first key: the deck works meanwhile, and the press goes on by itself after the answer
     deck::press(14); until("the question", deck::asked);
     deck::press(1); until("another button meanwhile", || is("after_or"));

@@ -76,104 +76,18 @@ pub fn validate_config(config_path: &str, json_output: bool) -> bool {
         info_log!("Validating keydeck configuration: {}", config_path);
     }
 
-    // Load the configuration file
-    let path = PathBuf::from(config_path);
-    let data = match fs::read_to_string(&path) {
-        Ok(data) => data,
-        Err(e) => {
-            error_log!("Error: Failed to read config file at {}", path.display());
-            error_log!("Reason: {}", e);
-            return false;
-        }
-    };
-
-    // Parse the YAML
-    let deserializer = serde_yaml_ng::Deserializer::from_str(&data);
-    let mut conf: KeyDeckConf = match serde_path_to_error::deserialize(deserializer) {
+    let conf = match read(config_path) {
         Ok(conf) => conf,
-        Err(e) => {
-            eprintln!("Error parsing config file: {}", path.display());
-            eprintln!();
-            eprintln!("Path: {}", e.path());
-            eprintln!("{}", e.into_inner());
+        Err((category, message)) => {
+            eprintln!("{message}");
+            if json_output {
+                result.success = false;
+                result.errors.push(ValidationError { category: category.to_string(), message });
+                print_json(&result);
+            }
             return false;
         }
     };
-
-    // Validate tick_time is within range (1-60 seconds)
-    if conf.tick_time < 1.0 || conf.tick_time > 60.0 {
-        eprintln!("Error: tick_time must be between 1 and 60 seconds");
-        eprintln!("Current value: {}", conf.tick_time);
-        return false;
-    }
-
-    // Upgrade legacy `window_name` into the unified `when` structure.
-    conf.migrate_legacy_window_name();
-
-    // Validate that templates don't have auto-switch conditions (only valid for pages)
-    if let Some(templates) = &conf.templates {
-        for (template_name, template) in templates {
-            if template.when.is_some() {
-                eprintln!(
-                    "Error: Template '{}' has a 'when' (or legacy 'window_name') field",
-                    template_name
-                );
-                eprintln!("Auto-switch conditions are only valid in pages, not templates.");
-                eprintln!(
-                    "Templates are never directly displayed, so window/context matching doesn't apply."
-                );
-                eprintln!(
-                    "\nPlease remove the 'when'/'window_name' field from template '{}'",
-                    template_name
-                );
-                return false;
-            }
-        }
-    }
-
-    // Resolve template inheritance for all pages
-    let empty_templates = indexmap::IndexMap::new();
-    for (_, pages) in &mut conf.page_groups {
-        for (page_name, page) in &mut pages.pages {
-            if let Some(template_names) = &page.inherits {
-                let templates_map = conf.templates.as_ref().unwrap_or(&empty_templates);
-
-                for template_name in template_names {
-                    let mut visited = Vec::new();
-                    match KeyDeckConfLoader::resolve_template_recursive(
-                        template_name,
-                        templates_map,
-                        &mut visited,
-                    ) {
-                        Ok((resolved_buttons, resolved_on_tick, resolved_lock, resolved_encoders)) => {
-                            for (button_name, button_config) in resolved_buttons {
-                                page.buttons.entry(button_name).or_insert(button_config);
-                            }
-                            if page.on_tick.is_none() && resolved_on_tick.is_some() {
-                                page.on_tick = resolved_on_tick;
-                            }
-                            if page.lock.is_none() && resolved_lock.is_some() {
-                                page.lock = resolved_lock;
-                            }
-                            if let Some(resolved_enc) = resolved_encoders {
-                                let page_encoders = page.encoders.get_or_insert_with(indexmap::IndexMap::new);
-                                for (enc_name, enc_config) in resolved_enc {
-                                    page_encoders.entry(enc_name).or_insert(enc_config);
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("Error resolving templates for page '{}': {}", page_name, e);
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Compute dynamic flags for all buttons after template resolution
-    crate::dynamic_detection::compute_all_dynamic_flags(&mut conf);
 
     // Collect summary information
     let button_def_count = conf.buttons.as_ref().map(|b| b.len()).unwrap_or(0);
@@ -229,16 +143,7 @@ pub fn validate_config(config_path: &str, json_output: bool) -> bool {
 
     // Output results
     if json_output {
-        // Output as JSON
-        match serde_json::to_string_pretty(&result) {
-            Ok(json) => {
-                println!("{}", json);
-            } // JSON output - no prefix
-            Err(e) => {
-                eprintln!("Error serializing validation results to JSON: {}", e);
-                return false;
-            }
-        }
+        if !print_json(&result) { return false; }
     } else {
         // Regular output
         if result.success {
@@ -249,6 +154,21 @@ pub fn validate_config(config_path: &str, json_output: bool) -> bool {
     }
 
     result.success
+}
+
+/// The configuration as the server would run it, or the kind of what is wrong and what it is.
+fn read(path: &str) -> Result<KeyDeckConf, (&'static str, String)> {
+    let data = fs::read_to_string(path).map_err(|e| ("file", format!("Error: Failed to read config file at {path}\nReason: {e}")))?;
+    let conf = serde_path_to_error::deserialize(serde_yaml_ng::Deserializer::from_str(&data))
+        .map_err(|e| ("parse", format!("Error parsing config file: {path}\n\nPath: {}\n{}", e.path().to_string(), e.into_inner())))?;
+    KeyDeckConfLoader::resolve(conf).map_err(|e| ("config", e))
+}
+
+fn print_json(result: &ValidationResult) -> bool {
+    match serde_json::to_string_pretty(result) {
+        Ok(json) => { println!("{}", json); true }
+        Err(e) => { eprintln!("Error serializing validation results to JSON: {}", e); false }
+    }
 }
 
 /// Validates macro syntax - checks parameter substitution patterns
@@ -591,6 +511,16 @@ impl Check<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_reads_what_the_server_runs() {
+        let f = std::env::temp_dir().join(format!("keydeck-test-{}-validate.yaml", std::process::id()));
+        let of = |y: &str| { fs::write(&f, y).unwrap(); let r = read(f.to_str().unwrap()); fs::remove_file(&f).unwrap(); r };
+        let c = of("templates: {a: {button1: one}, b: {button1: two}}\ndefault: {Main: {inherits: [a, b]}}").unwrap();
+        assert!(matches!(&c.page_groups["default"].pages["Main"].buttons["button1"], ButtonConfig::Template(n) if n == "two"), "the last template's, as on the deck");
+        for (y, kind) in [("default: [", "parse"), ("tick_time: 100", "config"), ("default: {Main: {inherits: [no]}}", "config")] { assert_eq!(of(y).err().unwrap().0, kind); }
+        assert_eq!(read("/none/such.yaml").err().unwrap().0, "file");
+    }
 
     #[test]
     fn what_cannot_run_is_found() {

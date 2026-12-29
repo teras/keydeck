@@ -101,8 +101,9 @@ fn main() {
             "--info" => {
                 if let Some(arg1) = arg_iter.next() {
                     let mut manager = keydeck::device_manager::DeviceManager::new();
-                    if let Err(e) = manager.info_device(arg1.to_uppercase()) {
+                    if let Err(e) = manager.info_device(arg1.trim().to_string()) {
                         error_log!("Error: {}", e);
+                        std::process::exit(1);
                     }
                 } else {
                     error_log!("Error: --info requires a device identifier argument");

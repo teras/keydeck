@@ -263,32 +263,15 @@ pub fn start_server() {
                 // The daemon is the single point of dedup: sources (konsole resolver,
                 // kitty watcher) re-assert the same value on every focus/caption event,
                 // so only re-evaluate pages when the value actually changed.
-                let changed = {
-                    let mut vars = context_vars.write().unwrap();
-                    match value {
-                        Some(v) => {
-                            let changed = vars.get(&key) != Some(&v);
-                            if changed {
-                                verbose_log!("Context variable {}={}", key, v);
-                                vars.insert(key, v);
-                            }
-                            changed
-                        }
-                        None => {
-                            let removed = vars.shift_remove(&key).is_some();
-                            if removed {
-                                verbose_log!("Context variable {} cleared", key);
-                            }
-                            removed
-                        }
-                    }
-                };
-                if changed {
-                    #[cfg(unix)]
-                    crate::listener_context::value_changed();
+                if crate::context::set_var(&context_vars, key, value) {
                     for device in devices.values() {
                         device.focus_changed(&current_class, &current_title, false);
                     }
+                }
+            }
+            DeviceEvent::ContextChanged => {
+                for device in devices.values() {
+                    device.focus_changed(&current_class, &current_title, false);
                 }
             }
             ref message @ DeviceEvent::Tick => {

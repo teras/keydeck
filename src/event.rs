@@ -55,6 +55,9 @@ pub enum DeviceEvent {
     /// `value: None` clears the variable.
     SetContextVar { key: String, value: Option<String> },
 
+    /// A context variable is another one already: the pages that go by them are looked at again
+    ContextChanged,
+
     /// A tick of the timer clock
     Tick,
 
