@@ -691,7 +691,7 @@ pub enum Action {
     /// Sets a context variable directly in the daemon (no shell/subprocess), the
     /// native equivalent of `exec: keydeck --set key=value`. Same `key=value`
     /// grammar; an empty value clears the variable. Pages re-evaluate immediately,
-    /// so a button can toggle a persistent page mode (e.g. `set: claude_mode=b`).
+    /// so a button can toggle a persistent page mode (e.g. `set: mode=meeting`).
     /// Works on every platform, unlike the `--set` control socket (Unix-only).
     Set { set: String },
 

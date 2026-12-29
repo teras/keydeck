@@ -261,7 +261,7 @@ Alternatives in braces (`{png,jpg}`) are not supported: write one pattern for ea
 protected_icons:
   - "icon_*"          # All icons starting with "icon_"
   - "background_*"    # All backgrounds
-  - "jubler*"         # All icons starting with "jubler"
+  - "firefox*"         # All icons starting with "firefox"
 ```
 
 **Protect icons by suffix or pattern**:
@@ -504,12 +504,12 @@ Buttons support multiple actions, executed in sequence. An action that fails out
   - **Example with guaranteed focus**:
     ```yaml
     - try:
-        - focus: ferdium
+        - focus: slack
       else:
-        - exec: "ferdium"
+        - exec: "slack"
         - wait_for: focus
           timeout: 5.0
-        - focus: ferdium
+        - focus: slack
     ```
 - **Key**: Sends a keyboard shortcut or keypress.
   - **Format**: `"Ctrl+Shift+T"` for combinations or `"F12"` for function keys.
@@ -558,12 +558,12 @@ Buttons support multiple actions, executed in sequence. An action that fails out
   **Guaranteed focus pattern**:
   ```yaml
   - try:
-      - focus: ferdium
+      - focus: slack
     else:
-      - exec: "ferdium"
+      - exec: "slack"
       - wait_for: focus
         timeout: 5.0
-      - focus: ferdium
+      - focus: slack
   ```
 
   **Behavior:**
@@ -1244,7 +1244,7 @@ buttons:
   button1:
     actions:
       - macro: guaranteed_focus
-        app: ferdium
+        app: slack
       - key: "Ctrl+1"  # Executes after focus succeeds
 ```
 
@@ -1316,13 +1316,13 @@ buttons:
 
 ```yaml
 macros:
-  switch_ferdium_channel:
+  switch_slack_channel:
     params:
       channel: "1"
       message: ""
     actions:
       - try:
-          - focus: ferdium
+          - focus: slack
         else:
           - return:
       - wait: 0.1
@@ -1334,14 +1334,14 @@ buttons:
   button1:
     icon: slack.png
     actions:
-      - macro: switch_ferdium_channel
+      - macro: switch_slack_channel
         channel: "1"
         message: "Hello team!"
 
   button2:
     icon: discord.png
     actions:
-      - macro: switch_ferdium_channel
+      - macro: switch_slack_channel
         channel: "2"
         message: "Status update"
 ```

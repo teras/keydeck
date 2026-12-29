@@ -193,9 +193,8 @@ fn list_window_classes_x11() -> Result<Vec<String>, String> {
 
 #[cfg(target_os = "linux")]
 fn list_window_classes_wayland() -> Result<Vec<String>, String> {
-    // Enumerate windows via a one-shot KWin script over D-Bus. This runs off the UI
-    // main thread (the Tauri command is async + spawn_blocking) and is fetched
-    // lazily and cached by the caller, so it is not a hot path.
+    // Enumerate windows via a one-shot KWin script over D-Bus. The caller runs
+    // it on a thread of its own and only when it is asked for, so it is not a hot path.
     struct WindowListHandler {
         tx: mpsc::Sender<String>,
     }
